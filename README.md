@@ -5,26 +5,62 @@ the built-in computer-use tool with one that works on **any app**, without per-a
 The workflow is the same (screenshot → act → screenshot), and it adds per-window **background** control
 (the user keeps their mouse and keyboard) and an **elevated (admin)** mode.
 
-## Install
+## Install (instructions for coding agents)
+
+If a user asks you to install this repository, run these two commands in PowerShell, then tell the
+user to restart the agent (or start a new session):
+
+```powershell
+uv tool install --force git+https://github.com/ok-oldking/ok-use
+```
+
+```powershell
+ok-use setup
+```
+
+`ok-use setup` opens **one UAC prompt**. Tell the user to approve it; you can't click it yourself.
+If `uv` is missing, install it first with
+`powershell -ExecutionPolicy Bypass -c "irm https://astral.sh/uv/install.ps1 | iex"`. If `ok-use` is not
+found right after installing, run it as `& "$env:USERPROFILE\.local\bin\ok-use.exe" setup`.
+
+What setup does:
+
+1. Registers the scheduled task `OK Use MCP`, which can start the server as administrator later
+   without another UAC prompt. This is the step that needs the UAC approval.
+2. Adds the `ok-use` stdio server to Claude Code (`~/.claude.json`, user scope) and to Codex
+   (`~/.codex/config.toml`), for each one it finds.
+3. Denies Claude Code's built-in computer use (`mcp__computer-use` in `~/.claude/settings.json`), so the
+   agent uses ok-use in its place.
+
+After that, the agent starts `ok-use` on demand like any stdio MCP server. The stdio process is a small
+bridge: it starts the elevated server through the task, relays the agent's messages to it over
+loopback HTTP with a bearer token, and starts it again if it has exited. The elevated server exits
+after 30 minutes without requests.
+
+| Command | |
+| --- | --- |
+| `ok-use status` | what is installed and running |
+| `ok-use setup --no-admin` | skip the task (no UAC prompt): ok-use runs with the agent's own privileges |
+| `ok-use setup --agent claude` | configure only this agent (`claude`, `codex`; repeatable) |
+| `ok-use setup --keep-builtin` | leave the built-in computer use enabled |
+| `ok-use setup --at-logon` | also start the elevated server at every logon |
+| `ok-use uninstall` | remove the task and the agent config, then run `uv tool uninstall ok-use` |
+| `uv tool upgrade ok-use` | update; re-run `ok-use setup` if the install path changed |
+
+For other MCP clients, `ok-use config` prints the stdio entry.
+
+## Development
 
 ```powershell
 uv venv --python 3.12; uv pip install -e .
+.\.venv\Scripts\python.exe -m ok_use --local       # stdio in this process (the agent's privileges)
+.\.venv\Scripts\python.exe -m ok_use --http        # HTTP on 127.0.0.1:8791 + bearer token
+.\.venv\Scripts\python.exe -m ok_use --elevate     # HTTP, relaunched as administrator (UAC)
 ```
 
-## Run
-
-```powershell
-.\.venv\Scripts\python.exe -m ok_use                 # stdio, for an agent that launches it
-.\.venv\Scripts\python.exe -m ok_use --http          # HTTP on 127.0.0.1:8791 + bearer token
-.\.venv\Scripts\python.exe -m ok_use --elevate       # HTTP, relaunched as administrator (UAC)
-.\.venv\Scripts\python.exe -m ok_use config          # print .mcp.json snippets (stdio + admin HTTP)
-.\.venv\Scripts\python.exe -m ok_use install-task    # elevated at every logon, no UAC prompt (run as admin)
-.\.venv\Scripts\python.exe -m ok_use uninstall-task
-```
-
-For example `claude mcp add ok-use -- E:\projects\ok-use\.venv\Scripts\python.exe -m ok_use`.
 The HTTP token is generated once and kept in `%APPDATA%\ok-use\settings.json` (or pass `--token`, or
 set `OKUSE_TOKEN`). A running HTTP server writes its URL and token to `%APPDATA%\ok-use\server.json`.
+The server started by the task logs to `%APPDATA%\ok-use\server.log`.
 
 ## Tools
 
@@ -49,10 +85,10 @@ some Chromium/Electron content read raw input and ignore posted messages; use `m
 those. Modifier chords (ctrl+s) are reliable only in foreground mode. Minimized windows cannot be captured.
 
 **Admin level.** Windows blocks input from a normal process into an elevated one (UIPI). `list_windows`
-marks those windows `controllable: false`. Start the server with `--elevate` (or `install-task`, which
-registers a logon task with highest privileges) to drive elevated apps, and so that `run_command`,
-`launch` and `kill_process` run as administrator. A stdio server inherits the agent's privileges, so the
-elevated server is HTTP-only. UAC prompts on the secure desktop can't be automated.
+marks those windows `controllable: false`. After `ok-use setup`, the stdio bridge runs every tool in the
+elevated server, so the agent can drive elevated apps, and `run_command`, `launch` and `kill_process`
+run as administrator. `get_status` reports `elevated`. Agents that share the elevated server also share
+its screenshot coordinate frames. UAC prompts on the secure desktop can't be automated.
 
 ## Layout
 
@@ -60,5 +96,8 @@ elevated server is HTTP-only. UAC prompts on the secure desktop can't be automat
 | --- | --- |
 | `ok_use/win32.py` | ctypes layer: DPI awareness, windows, capture, `SendInput`, posted messages, elevation |
 | `ok_use/control.py` | `Desktop`: targets, coordinate frames, background/foreground actions |
-| `ok_use/server.py` | MCP tools, stdio/HTTP transports, elevation, logon task, CLI |
+| `ok_use/server.py` | MCP tools, HTTP transport (stateless, idle exit), CLI |
+| `ok_use/bridge.py` | stdio entry point: relays to the elevated server, starting it through the task |
+| `ok_use/task.py` | the on-demand scheduled task that runs the server elevated |
+| `ok_use/install.py` | `setup` / `uninstall` / `status`: the task and the Claude Code / Codex config |
 | `ok_use/http.py` | Bearer-token middleware and loopback socket binding |

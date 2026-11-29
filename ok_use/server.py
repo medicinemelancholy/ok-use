@@ -6,12 +6,14 @@ the background by default (posted messages + PrintWindow), so the user's own mou
 stay free. Run it elevated (--elevate, or the logon task) to control elevated apps and run admin
 commands.
 
-  python -m ok_use                 stdio (for an agent that launches it)
-  python -m ok_use --http          HTTP on 127.0.0.1:8791 with a bearer token
-  python -m ok_use --elevate       HTTP, relaunched as administrator (UAC prompt)
-  python -m ok_use config          print .mcp.json snippets
-  python -m ok_use install-task    start elevated at logon without a UAC prompt
-  python -m ok_use uninstall-task
+  ok-use setup            register the elevated task (one UAC prompt) and configure Claude Code / Codex
+  ok-use uninstall        undo setup
+  ok-use status           show what is installed and running
+  ok-use                  stdio for an agent; relays to the elevated server when the task is installed
+  ok-use --local          stdio, always in this process (the agent's own privileges)
+  ok-use --http           HTTP on 127.0.0.1:8791 with a bearer token
+  ok-use --elevate        HTTP, relaunched as administrator (UAC prompt)
+  ok-use config           print an .mcp.json snippet
 """
 from __future__ import annotations
 
@@ -27,8 +29,6 @@ from typing import Any
 
 NAME = 'ok-use'
 DEFAULT_PORT = 8791
-TASK_NAME = 'OK Use MCP'
-ROOT = Path(__file__).resolve().parent.parent
 Window = str | int | None  # hwnd, title substring, "pid:N" or "process:name.exe"; None = the screen
 
 INSTRUCTIONS = """Computer use for Windows: see and control any application on this desktop.
@@ -394,7 +394,28 @@ def _log(*parts):
         print(*parts, file=stream, flush=True)
 
 
-def serve_http(port: int, token: str):
+class _Activity:
+    """ASGI middleware that tracks in-flight requests and the time of the last one (for idle shutdown)."""
+
+    def __init__(self, app):
+        import time
+        self.app, self.inflight, self.last = app, 0, time.monotonic()
+
+    async def __call__(self, scope, receive, send):
+        import time
+        if scope['type'] != 'http':
+            return await self.app(scope, receive, send)
+        self.inflight += 1
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            self.inflight -= 1
+            self.last = time.monotonic()
+
+
+def serve_http(port: int, token: str, idle_timeout: float = 0):
+    import time
+
     import uvicorn
     from mcp.server.transport_security import TransportSecuritySettings
 
@@ -404,22 +425,43 @@ def serve_http(port: int, token: str):
     sock = bind(port)
     port = sock.getsockname()[1]
     mcp = build_server()
+    import logging
+    logging.getLogger('mcp').setLevel(logging.WARNING)  # stateless mode logs every request at INFO
     security = TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
         allowed_hosts=[f'127.0.0.1:{port}', f'localhost:{port}'],
         allowed_origins=[f'http://127.0.0.1:{port}', f'http://localhost:{port}'])
-    app = BearerAuth(mcp.streamable_http_app(json_response=True, transport_security=security), token)
+    # Stateless: every request stands alone, so the stdio bridge survives a server restart.
+    activity = _Activity(mcp.streamable_http_app(json_response=True, stateless_http=True,
+                                                 transport_security=security))
+    app = BearerAuth(activity, token)
     url = f'http://127.0.0.1:{port}/mcp'
     record = _state_path()
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(json.dumps({'url': url, 'token': token, 'pid': os.getpid(), 'elevated': win32.is_admin()},
                                  indent=2), encoding='utf-8')
     _log(f'{NAME} MCP listening on {url} ({"elevated" if win32.is_admin() else "not elevated"}); '
-         f'connection record: {record}')
+         f'connection record: {record}' + (f'; exits after {idle_timeout:.0f}s idle' if idle_timeout else ''))
     server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=port, log_level='warning',
                                            access_log=False, log_config=None))
+
+    async def watch_idle():
+        while not server.should_exit:
+            await asyncio.sleep(min(30.0, idle_timeout / 4))
+            if activity.inflight == 0 and time.monotonic() - activity.last > idle_timeout:
+                _log(f'idle for {idle_timeout:.0f}s, exiting')
+                server.should_exit = True
+
+    async def main():
+        watcher = asyncio.create_task(watch_idle()) if idle_timeout > 0 else None
+        try:
+            await server.serve(sockets=[sock])
+        finally:
+            if watcher:
+                watcher.cancel()
+
     try:
-        asyncio.run(server.serve(sockets=[sock]))
+        asyncio.run(main())
     finally:
         try:
             if json.loads(record.read_text(encoding='utf-8')).get('pid') == os.getpid():
@@ -428,12 +470,10 @@ def serve_http(port: int, token: str):
             pass
 
 
-def client_config(port: int, token: str) -> dict:
-    return {'mcpServers': {
-        NAME: {'command': sys.executable, 'args': ['-m', 'ok_use']},
-        f'{NAME}-admin': {'type': 'http', 'url': f'http://127.0.0.1:{port}/mcp',
-                          'headers': {'Authorization': f'Bearer {token}'}},
-    }}
+def client_config() -> dict:
+    from .install import server_entry
+    command, args = server_entry()
+    return {'mcpServers': {NAME: {'command': command, 'args': args}}}
 
 
 def _relaunch_elevated(argv: list[str]):
@@ -442,49 +482,76 @@ def _relaunch_elevated(argv: list[str]):
     if '--http' not in args:
         args.append('--http')
     params = subprocess.list2cmdline(['-m', 'ok_use', *args])
-    win32.shell_execute(sys.executable, params, str(ROOT), 'runas', 1)
+    win32.shell_execute(sys.executable, params, str(Path.home()), 'runas', 1)
     _log(f'Started an elevated {NAME} server in a new console window. Its URL and token are written to '
          f'{_state_path()}.')
 
 
-def _install_task(port: int):
-    pythonw = Path(sys.executable).with_name('pythonw.exe')
-    exe = pythonw if pythonw.exists() else Path(sys.executable)
-    action = subprocess.list2cmdline([str(exe), '-m', 'ok_use', '--http', '--port', str(port)])
-    r = subprocess.run(['schtasks', '/Create', '/F', '/TN', TASK_NAME, '/SC', 'ONLOGON', '/RL', 'HIGHEST',
-                        '/TR', action], capture_output=True, text=True)
-    if r.returncode:
-        raise SystemExit((r.stderr or r.stdout).strip() + '\n(Run this from an elevated terminal.)')
-    _log(f'Created scheduled task "{TASK_NAME}": starts {NAME} elevated at logon on port {port}.')
-    _log(f'Start it now with:  schtasks /Run /TN "{TASK_NAME}"')
+def _log_to_file():
+    """pythonw (the scheduled task) has no console: send stdout/stderr to %APPDATA%\\ok-use\\server.log."""
+    if sys.stderr is not None and sys.stdout is not None:
+        return
+    path = _state_path().with_name('server.log')
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.stat().st_size > 1_000_000:
+            path.replace(path.with_suffix('.log.1'))
+        f = open(path, 'a', encoding='utf-8', buffering=1)
+    except OSError:
+        return
+    sys.stderr = sys.stderr or f
+    sys.stdout = sys.stdout or f
+
+
+COMMANDS = ['serve', 'setup', 'uninstall', 'status', 'config', 'install-task', 'uninstall-task']
 
 
 def main(argv: list[str] | None = None) -> int:
+    _log_to_file()
     argv = list(sys.argv[1:] if argv is None else argv)
-    parser = argparse.ArgumentParser(prog='python -m ok_use', description=__doc__,
+    parser = argparse.ArgumentParser(prog='ok-use', description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('command', nargs='?', choices=['serve', 'config', 'install-task', 'uninstall-task'],
-                        default='serve')
+    parser.add_argument('command', nargs='?', choices=COMMANDS, default='serve')
+    parser.add_argument('--local', action='store_true',
+                        help='stdio: serve in this process even when the elevated task is installed')
     parser.add_argument('--http', action='store_true', help='serve streamable HTTP instead of stdio')
     parser.add_argument('--port', type=int, default=DEFAULT_PORT, help=f'HTTP port (default {DEFAULT_PORT})')
     parser.add_argument('--token', help='bearer token (default: generated once and kept in the settings)')
     parser.add_argument('--elevate', action='store_true', help='relaunch as administrator (implies --http)')
+    parser.add_argument('--idle-timeout', type=int, default=None,
+                        help='HTTP: exit after this many idle seconds (0 = never; the task uses 1800)')
+    parser.add_argument('--no-admin', action='store_true', help='setup: skip the elevated task (no UAC prompt)')
+    parser.add_argument('--at-logon', action='store_true', help='setup: also start the elevated server at logon')
+    parser.add_argument('--agent', action='append', choices=['claude', 'codex'],
+                        help='setup: configure only this agent (repeatable; default: every one found)')
+    parser.add_argument('--keep-builtin', action='store_true',
+                        help='setup: do not deny the built-in computer-use tools in Claude Code')
+    parser.add_argument('--user', help=argparse.SUPPRESS)
+    parser.add_argument('--result', help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    idle = 1800 if args.idle_timeout is None else args.idle_timeout
 
+    from . import install
+    if args.command == 'setup':
+        return install.setup(args.port, idle, not args.no_admin, args.at_logon, args.agent, not args.keep_builtin)
+    if args.command == 'uninstall':
+        return install.uninstall()
+    if args.command == 'status':
+        return install.status()
     if args.command == 'config':
-        print(json.dumps(client_config(args.port, _token(args.token)), indent=2))
+        print(json.dumps(client_config(), indent=2))
         return 0
     if args.command == 'install-task':
-        _install_task(args.port)
-        return 0
+        return install.install_task(args.port, idle, args.user, args.at_logon, args.result)
     if args.command == 'uninstall-task':
-        return subprocess.run(['schtasks', '/Delete', '/F', '/TN', TASK_NAME]).returncode
+        return install.uninstall_task(args.result)
     from . import win32
     if args.elevate and not win32.is_admin():
         _relaunch_elevated(argv)
         return 0
     if args.http or args.elevate:
-        serve_http(args.port, _token(args.token))
+        serve_http(args.port, _token(args.token), args.idle_timeout or 0)
     else:
-        build_server().run('stdio')
+        from .bridge import run_stdio
+        run_stdio(local=args.local)
     return 0

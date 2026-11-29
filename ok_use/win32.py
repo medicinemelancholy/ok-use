@@ -182,6 +182,37 @@ def shell_execute(file: str, params: str = '', cwd: str | None = None, verb: str
     return rc
 
 
+class SHELLEXECUTEINFOW(ctypes.Structure):
+    _fields_ = [('cbSize', DWORD), ('fMask', ctypes.c_ulong), ('hwnd', HWND), ('lpVerb', wintypes.LPCWSTR),
+                ('lpFile', wintypes.LPCWSTR), ('lpParameters', wintypes.LPCWSTR),
+                ('lpDirectory', wintypes.LPCWSTR), ('nShow', ctypes.c_int), ('hInstApp', HANDLE),
+                ('lpIDList', ctypes.c_void_p), ('lpClass', wintypes.LPCWSTR), ('hkeyClass', HANDLE),
+                ('dwHotKey', DWORD), ('hIconOrMonitor', HANDLE), ('hProcess', HANDLE)]
+
+
+def run_elevated(file: str, params: str = '', cwd: str | None = None, show: int = 0) -> int:
+    """Run `file` as administrator (one UAC prompt), wait for it and return its exit code."""
+    _sig(shell32.ShellExecuteExW, BOOL, ctypes.POINTER(SHELLEXECUTEINFOW))
+    _sig(kernel32.WaitForSingleObject, DWORD, HANDLE, DWORD)
+    _sig(kernel32.GetExitCodeProcess, BOOL, HANDLE, ctypes.POINTER(DWORD))
+    info = SHELLEXECUTEINFOW()
+    info.cbSize = ctypes.sizeof(info)
+    info.fMask = 0x40 | 0x100  # SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC
+    info.lpVerb, info.lpFile, info.lpParameters, info.lpDirectory, info.nShow = 'runas', file, params or None, cwd, show
+    if not shell32.ShellExecuteExW(ctypes.byref(info)):
+        err = ctypes.get_last_error()
+        raise WinError('the UAC prompt was declined' if err == 1223 else f'ShellExecuteEx failed ({err})')
+    if not info.hProcess:
+        raise WinError('the elevated process did not start')
+    try:
+        kernel32.WaitForSingleObject(info.hProcess, 0xFFFFFFFF)
+        code = DWORD()
+        kernel32.GetExitCodeProcess(info.hProcess, ctypes.byref(code))
+        return code.value
+    finally:
+        kernel32.CloseHandle(info.hProcess)
+
+
 # -- monitors -------------------------------------------------------------------------
 @dataclass
 class Monitor:
