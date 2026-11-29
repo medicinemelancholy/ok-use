@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Computer-use style MCP server for the Windows desktop: background window control and admin-level operation"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["mcp>=2.3", "uvicorn", "starlette", "psutil", "pillow>=10", "pywin32"]
+dependencies = ["mcp>=2.3", "uvicorn", "starlette", "psutil", "pillow>=10", "pywin32", "playwright>=1.50"]
 
 [project.scripts]
 ok-use = "ok_use.server:main"

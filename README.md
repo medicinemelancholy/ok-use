@@ -71,6 +71,7 @@ The server started by the task logs to `%APPDATA%\ok-use\server.log`.
 | Keyboard | `type_text`, `key`, `set_text` |
 | Windows | `window_action` (focus, minimize, maximize, restore, show_noactivate, close, move, resize, topmost, …) |
 | System | `clipboard_read`, `clipboard_write`, `run_command`, `launch`, `list_processes`, `kill_process`, `wait` |
+| Browser | `playwright_env` (interpreter, browsers and running sessions for Playwright scripts; see below) |
 
 **Targets and coordinates.** Without `window`, actions use the screen and real input (`SendInput`), and
 `x, y` are pixels of the latest screen screenshot (scaled to `max_size`, default 1568 on the long edge).
@@ -90,6 +91,44 @@ elevated server, so the agent can drive elevated apps, and `run_command`, `launc
 run as administrator. `get_status` reports `elevated`. Agents that share the elevated server also share
 its screenshot coordinate frames. UAC prompts on the secure desktop can't be automated.
 
+## Browser automation (Playwright)
+
+For web pages, the preferred way is a **Playwright for Python script** that the agent writes and runs
+itself with ok-use's Python, not the screen tools and not a browser MCP. Playwright is installed with
+ok-use. Scripts don't launch a fresh browser each time: they connect over CDP to a **persistent browser
+session** that stays open between scripts, so tabs, page state, cookies and logins carry over.
+
+```python
+from ok_use.browser import session
+
+with session() as s:                  # reuses the running "default" browser, or starts it
+    page = s.page                     # an open tab; s.find_page("github") / s.new_page(url) for others
+    page.goto("https://example.com")
+    print(page.title())
+# leaving the block only disconnects; the browser keeps running for the next script
+```
+
+```powershell
+.\.venv\Scripts\python.exe script.py
+.\.venv\Scripts\python.exe -m ok_use browser start [--name work] [--channel auto|msedge|chrome|chromium] [--headless] [--url URL]
+.\.venv\Scripts\python.exe -m ok_use browser status          # running sessions and their CDP URLs
+.\.venv\Scripts\python.exe -m ok_use browser stop [--name work]
+.\.venv\Scripts\python.exe -m ok_use browser delete --name work   # stop and remove the profile
+.\.venv\Scripts\python.exe -m ok_use browser env             # what the playwright_env tool returns
+```
+
+- **Sessions:** each `--name` has its own profile in `%LOCALAPPDATA%\ok-use\browsers\<name>` and its
+  own debugging port on 127.0.0.1. `channel="auto"` uses installed Edge, else Chrome, else Playwright's
+  bundled Chromium (`python -m playwright install chromium`).
+- **An already-open browser:** `session(cdp_url="http://127.0.0.1:9222")` attaches to any Chromium
+  browser started with `--remote-debugging-port`. Chrome and Edge refuse a debugging port on the user's
+  default profile, so use a session (or a dedicated `--user-data-dir`) for logins you want to keep.
+- **Don't call `browser.close()`** in a script: it would close the shared browser. Use `browser stop`.
+- **Privileges:** a session browser runs with the privileges of whatever started it. Start it from the
+  agent's normal shell, not from an elevated one.
+- **Mixing with ok-use tools:** the session browser is an ordinary window, so the window tools can
+  handle what Playwright can't reach (permission prompts, native file dialogs).
+
 ## Layout
 
 | File | Contents |
@@ -101,3 +140,4 @@ its screenshot coordinate frames. UAC prompts on the secure desktop can't be aut
 | `ok_use/task.py` | the on-demand scheduled task that runs the server elevated |
 | `ok_use/install.py` | `setup` / `uninstall` / `status`: the task and the Claude Code / Codex config |
 | `ok_use/http.py` | Bearer-token middleware and loopback socket binding |
+| `ok_use/browser.py` | Playwright sessions: persistent CDP browsers, `session()`, `ok-use browser` CLI |

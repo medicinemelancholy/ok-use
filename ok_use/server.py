@@ -14,6 +14,7 @@ commands.
   ok-use --http           HTTP on 127.0.0.1:8791 with a bearer token
   ok-use --elevate        HTTP, relaunched as administrator (UAC prompt)
   ok-use config           print an .mcp.json snippet
+  ok-use browser ...      Playwright browser sessions: start | stop | status | env | install | delete
 """
 from __future__ import annotations
 
@@ -45,7 +46,7 @@ foreground mode; for text boxes prefer type_text or set_text. \
 list_controls shows a window's child controls with their rects (screenshot frame) and handles for `control`. \
 Admin: get_status says whether the server is elevated. Windows whose `controllable` is false belong to elevated \
 processes and need an elevated server. run_command and launch run with the server's privileges. \
-Minimized windows cannot be captured; use window_action(action="show_noactivate")."""
+Minimized windows cannot be captured; use window_action(action="show_noactivate"). Web pages: the preferred way is NOT these tools but a Playwright for Python script that you write and run yourself with this server's Python, connecting over CDP to a persistent browser session (`with ok_use.browser.session() as s:`) that stays open between scripts. Call playwright_env once for the interpreter path, running sessions and an example. Use the screen/window tools for native apps, and for browser UI Playwright cannot reach (permission prompts, file dialogs)."""
 
 
 def build_server(desktop=None):
@@ -265,6 +266,13 @@ def build_server(desktop=None):
         for v in alive:
             v.kill()
         return {'terminated': [v.pid for v in victims]}
+
+    @tool()
+    def playwright_env() -> dict:
+        """How to automate browsers with Playwright scripts (the preferred way for web pages): the Python
+        interpreter to run them with, installed browsers, running persistent sessions (CDP URLs) and an example."""
+        from . import browser
+        return browser.playwright_env()
 
     @tool()
     async def wait(seconds: float = 1.0) -> dict:
@@ -509,6 +517,9 @@ COMMANDS = ['serve', 'setup', 'uninstall', 'status', 'config', 'install-task', '
 def main(argv: list[str] | None = None) -> int:
     _log_to_file()
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ['browser']:
+        from . import browser
+        return browser.main(argv[1:])
     parser = argparse.ArgumentParser(prog='ok-use', description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('command', nargs='?', choices=COMMANDS, default='serve')
