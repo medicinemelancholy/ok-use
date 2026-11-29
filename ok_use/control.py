@@ -1,0 +1,552 @@
+"""Computer-use style desktop control: screenshots, mouse, keyboard, windows, processes.
+
+Two targets:
+  * the screen (window=None): real input through SendInput, coordinates in the frame of the
+    latest screen screenshot;
+  * a window (window="..."): coordinates in the frame of the latest screenshot of that window's
+    client area. mode="background" (the default for a window) posts messages to the window and
+    captures it with PrintWindow, so it can be covered or on another desktop position and the user
+    keeps their mouse and keyboard; mode="foreground" focuses it and uses real input.
+"""
+from __future__ import annotations
+
+import ctypes
+import io
+import math
+import threading
+import time
+from dataclasses import dataclass
+
+import psutil
+
+from . import win32 as w
+
+MAX_PIXELS = 1_150_000
+MODES = ('auto', 'background', 'foreground')
+INTEGRITY_RANK = {'untrusted': 0, 'low': 1, 'medium': 2, 'medium+': 2, 'high': 3, 'system': 4, 'protected': 5}
+
+
+@dataclass
+class Frame:
+    """Maps screenshot pixels to real pixels: real = origin + image / scale."""
+    left: int = 0
+    top: int = 0
+    width: int = 0
+    height: int = 0
+    scale: float = 1.0
+
+    def to_real(self, x: float, y: float) -> tuple[int, int]:
+        return self.left + round(x / self.scale), self.top + round(y / self.scale)
+
+    def to_image(self, x: int, y: int) -> tuple[int, int]:
+        return round((x - self.left) * self.scale), round((y - self.top) * self.scale)
+
+
+class Desktop:
+    def __init__(self):
+        self.frames: dict[int, Frame] = {}  # 0 = screen, else hwnd
+        self.lock = threading.RLock()
+        self.me = w.process_token_info()
+
+    # -- targets ------------------------------------------------------------------
+    def resolve(self, window: str | int | None) -> int:
+        """hwnd for a window reference: a handle (123 / 0x7b / hwnd:123), pid:N, process:name.exe,
+        or a case-insensitive title substring (topmost match first)."""
+        if window is None or window == '' or window == 0:
+            return 0
+        if isinstance(window, int):
+            hwnd = window
+        else:
+            ref = str(window).strip()
+            low = ref.lower()
+            hwnd = 0
+            for prefix in ('hwnd:', ''):
+                body = low[len(prefix):] if low.startswith(prefix) else None
+                if body is None:
+                    continue
+                try:
+                    hwnd = int(body, 16) if body.startswith('0x') else int(body) if body.isdigit() else 0
+                except ValueError:
+                    hwnd = 0
+                if hwnd:
+                    break
+            if not hwnd:
+                hwnd = self._find(low)
+        if not w.is_window(hwnd):
+            raise ValueError(f'no window {window!r}; call list_windows')
+        return hwnd
+
+    def _find(self, low: str) -> int:
+        candidates = w.enum_windows()
+        if low.startswith('pid:'):
+            pid = int(low[4:])
+            match = [h for h in candidates if w.window_pid(h)[0] == pid and w.window_text(h)]
+        elif low.startswith('process:'):
+            name = low[8:]
+            match = [h for h in candidates if w.window_text(h) and _proc_name(w.window_pid(h)[0]).lower()
+                     in (name, name + '.exe')]
+        else:
+            if low.startswith('title:'):
+                low = low[6:]
+            match = [h for h in candidates if low in w.window_text(h).lower()]
+        if not match:
+            raise ValueError(f'no visible window matches {low!r}; call list_windows')
+        return match[0]
+
+    def describe(self, hwnd: int) -> dict:
+        pid, _tid = w.window_pid(hwnd)
+        token = w.process_token_info(pid)
+        info = {
+            'hwnd': hwnd, 'title': w.window_text(hwnd), 'class': w.class_name(hwnd), 'pid': pid,
+            'process': _proc_name(pid), 'rect': list(w.window_rect(hwnd)),
+            'visible': bool(w.user32.IsWindowVisible(hwnd)), 'minimized': bool(w.user32.IsIconic(hwnd)),
+            'maximized': bool(w.user32.IsZoomed(hwnd)), 'foreground': w.foreground_window() == hwnd,
+            'topmost': w.is_topmost(hwnd), 'elevated': token['elevated'], 'integrity': token['integrity'],
+        }
+        try:
+            info['client'] = list(w.client_rect(hwnd))
+        except w.WinError:
+            pass
+        info['controllable'] = self._controllable(token)
+        return info
+
+    def _controllable(self, token: dict) -> bool:
+        if token['integrity'] is None:
+            return bool(self.me.get('elevated'))
+        return INTEGRITY_RANK.get(token['integrity'], 9) <= INTEGRITY_RANK.get(self.me['integrity'] or 'medium', 2)
+
+    def _mode(self, hwnd: int, mode: str) -> str:
+        if mode not in MODES:
+            raise ValueError(f'mode must be one of {MODES}')
+        if mode == 'auto':
+            return 'background' if hwnd else 'foreground'
+        if mode == 'background' and not hwnd:
+            raise ValueError('background mode needs a window')
+        return mode
+
+    def _frame(self, hwnd: int) -> Frame:
+        return self.frames.get(hwnd) or Frame()
+
+    def _screen_point(self, hwnd: int, x: float, y: float) -> tuple[int, int]:
+        """Frame coordinates of a target to real screen coordinates."""
+        rx, ry = self._frame(hwnd).to_real(x, y)
+        if hwnd:
+            cl, ct, _cw, _ch = w.client_rect(hwnd)
+            f = w.window_dpi_factor(hwnd)
+            return cl + round(rx / f), ct + round(ry / f)
+        return rx, ry
+
+    def _client_point(self, hwnd: int, x: float, y: float) -> tuple[int, int]:
+        """Frame coordinates to the window's logical client coordinates (what its messages use)."""
+        return self._frame(hwnd).to_real(x, y)
+
+    @staticmethod
+    def _child_at(hwnd: int, cx: int, cy: int) -> tuple[int, int, int]:
+        """Innermost child under a logical client point, and the point in that child's logical coordinates."""
+        f = w.window_dpi_factor(hwnd)
+        target, px, py = w.deepest_child(hwnd, round(cx / f), round(cy / f))
+        return target, round(px * f), round(py * f)
+
+    @staticmethod
+    def _capture_client(hwnd: int, method: str = 'auto'):
+        """The client area as a PIL image in the window's logical pixels, and the method used."""
+        from PIL import Image
+
+        cl, ct, cw, ch = w.client_rect(hwnd)
+        f = w.window_dpi_factor(hwnd)
+        lw, lh = max(1, round(cw * f)), max(1, round(ch * f))
+        if method in ('auto', 'printwindow'):
+            raw = w.capture_window(hwnd, lw, lh)
+            if method == 'printwindow' or not _all_black(raw):
+                return Image.frombuffer('RGB', (lw, lh), raw, 'raw', 'BGRX', 0, 1), 'printwindow'
+        raw = w.capture_screen(cl, ct, cw, ch)
+        img = Image.frombuffer('RGB', (cw, ch), raw, 'raw', 'BGRX', 0, 1)
+        if (lw, lh) != (cw, ch):
+            img = img.resize((lw, lh), Image.LANCZOS)
+        return img, 'screen'
+
+    def _prepare_foreground(self, hwnd: int):
+        if hwnd and not w.focus_window(hwnd):
+            raise w.WinError(f'could not bring window {hwnd} to the foreground; try mode="background" or '
+                             'window_action(action="focus")')
+
+    # -- screenshots ----------------------------------------------------------------
+    def screenshot(self, window=None, monitor: int | None = None, max_size: int = 1568, fmt: str = 'png',
+                   method: str = 'auto') -> tuple[bytes, dict]:
+        from PIL import Image
+
+        hwnd = self.resolve(window)
+        with self.lock:
+            if hwnd:
+                if w.user32.IsIconic(hwnd):
+                    raise w.WinError('the window is minimized and cannot be captured; restore it with '
+                                     'window_action(action="show_noactivate") to keep focus where it is')
+                img, used = self._capture_client(hwnd, method)
+                real = Frame(0, 0, img.width, img.height)
+            else:
+                m = None if monitor == -1 else _pick(w.monitors(), monitor or 0)
+                if m is None:
+                    vl, vt, vw, vh = w.virtual_screen()
+                    real = Frame(vl, vt, vw, vh)
+                else:
+                    real = Frame(m.left, m.top, m.width, m.height)
+                raw = w.capture_screen(real.left, real.top, real.width, real.height)
+                used = 'screen'
+                img = Image.frombuffer('RGB', (real.width, real.height), raw, 'raw', 'BGRX', 0, 1)
+            scale = _fit_scale(real.width, real.height, max_size)
+            if scale < 1:
+                img = img.resize((max(1, round(real.width * scale)), max(1, round(real.height * scale))),
+                                 Image.LANCZOS)
+                scale = img.width / real.width
+            real.scale = scale
+            self.frames[hwnd] = real
+        data = _encode(img, fmt)
+        info = {'target': 'screen' if not hwnd else f'window {hwnd}', 'image_size': [img.width, img.height],
+                'real_size': [real.width, real.height], 'scale': round(scale, 4), 'method': used}
+        if hwnd:
+            info['window'] = {'hwnd': hwnd, 'title': w.window_text(hwnd)}
+            f = w.window_dpi_factor(hwnd)
+            if abs(f - 1) > 0.01:
+                info['dpi_virtualized'] = f'DPI-unaware window: real_size is its logical size ({round(1 / f, 2)}x on screen)'
+        else:
+            info['origin'] = [real.left, real.top]
+            cx, cy = w.cursor_pos()
+            if real.left <= cx < real.left + real.width and real.top <= cy < real.top + real.height:
+                info['cursor'] = list(real.to_image(cx, cy))
+        return data, info
+
+    def zoom(self, region: list[float], window=None, max_size: int = 1568, fmt: str = 'png') -> tuple[bytes, dict]:
+        """Capture [x, y, width, height] of the target's current frame at full detail. The frame is not changed."""
+        from PIL import Image
+
+        hwnd = self.resolve(window)
+        x, y, rw, rh = region
+        frame = self._frame(hwnd)
+        lx, ty = frame.to_real(x, y)
+        rx, by = frame.to_real(x + rw, y + rh)
+        if hwnd:
+            img = self._capture_client(hwnd)[0].crop((lx, ty, rx, by))
+        else:
+            raw = w.capture_screen(lx, ty, rx - lx, by - ty)
+            img = Image.frombuffer('RGB', (rx - lx, by - ty), raw, 'raw', 'BGRX', 0, 1)
+        scale = _fit_scale(img.width, img.height, max_size)
+        if scale < 1:
+            img = img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))), Image.LANCZOS)
+        return _encode(img, fmt), {'region': region, 'real_region': [lx, ty, rx - lx, by - ty],
+                                   'image_size': [img.width, img.height]}
+
+    # -- mouse ------------------------------------------------------------------------
+    def click(self, x=None, y=None, button='left', clicks=1, window=None, mode='auto', modifiers=None) -> dict:
+        if button not in ('left', 'right', 'middle'):
+            raise ValueError('button must be left, right or middle')
+        hwnd = self.resolve(window)
+        mode = self._mode(hwnd, mode)
+        mods = w.parse_keys(modifiers) if modifiers else []
+        with self.lock:
+            if mode == 'background':
+                if x is None or y is None:
+                    raise ValueError('background clicks need x and y')
+                cx, cy = self._client_point(hwnd, x, y)
+                target, tx, ty = self._child_at(hwnd, cx, cy)
+                down, up, dbl, mk = w.BUTTON_MSGS[button]
+                mk |= (0x4 if 0x10 in mods else 0) | (0x8 if 0x11 in mods else 0)
+                lp = w.make_lparam(tx, ty)
+                _post(target, w.WM_MOUSEMOVE, 0, lp)
+                for i in range(clicks):
+                    _post(target, dbl if i % 2 == 1 else down, mk, lp)
+                    _post(target, up, mk & ~w.BUTTON_MSGS[button][3], lp)
+                time.sleep(0.05)  # posted input is async; let focus changes land before the next action
+                return {'mode': mode, 'hwnd': hwnd, 'control': target, 'control_class': w.class_name(target),
+                        'client_point': [cx, cy]}
+            self._prepare_foreground(hwnd)
+            if x is not None and y is not None:
+                sx, sy = self._screen_point(hwnd, x, y)
+                w.mouse_move(sx, sy)
+            sx, sy = w.cursor_pos()
+            w._send_inputs([w._key_input(vk, False) for vk in mods])
+            try:
+                for i in range(clicks):
+                    w.mouse_button(button, True)
+                    w.mouse_button(button, False)
+                    if i + 1 < clicks:
+                        time.sleep(0.03)
+            finally:
+                w._send_inputs([w._key_input(vk, True) for vk in reversed(mods)])
+            return {'mode': mode, 'screen_point': [sx, sy]}
+
+    def mouse_move(self, x, y, window=None, mode='auto') -> dict:
+        hwnd = self.resolve(window)
+        mode = self._mode(hwnd, mode)
+        with self.lock:
+            if mode == 'background':
+                cx, cy = self._client_point(hwnd, x, y)
+                target, tx, ty = self._child_at(hwnd, cx, cy)
+                _post(target, w.WM_MOUSEMOVE, 0, w.make_lparam(tx, ty))
+                return {'mode': mode, 'control': target}
+            self._prepare_foreground(hwnd)
+            sx, sy = self._screen_point(hwnd, x, y)
+            w.mouse_move(sx, sy)
+            return {'mode': mode, 'screen_point': [sx, sy]}
+
+    def mouse_button(self, action: str, button='left', x=None, y=None, window=None, mode='auto') -> dict:
+        """Press (action='down') or release (action='up') a button, for custom drags."""
+        hwnd = self.resolve(window)
+        mode = self._mode(hwnd, mode)
+        with self.lock:
+            if mode == 'background':
+                if x is None or y is None:
+                    raise ValueError('background mouse_down/up need x and y')
+                cx, cy = self._client_point(hwnd, x, y)
+                target, tx, ty = self._child_at(hwnd, cx, cy)
+                down, up, _dbl, mk = w.BUTTON_MSGS[button]
+                _post(target, down if action == 'down' else up, mk if action == 'down' else 0,
+                      w.make_lparam(tx, ty))
+                return {'mode': mode, 'control': target}
+            self._prepare_foreground(hwnd)
+            if x is not None and y is not None:
+                w.mouse_move(*self._screen_point(hwnd, x, y))
+            w.mouse_button(button, action == 'down')
+            return {'mode': mode, 'screen_point': list(w.cursor_pos())}
+
+    def drag(self, start_x, start_y, x, y, button='left', window=None, mode='auto', duration=0.4) -> dict:
+        hwnd = self.resolve(window)
+        mode = self._mode(hwnd, mode)
+        steps = max(2, min(60, int(duration * 60)))
+        with self.lock:
+            if mode == 'background':
+                p0 = self._client_point(hwnd, start_x, start_y)
+                p1 = self._client_point(hwnd, x, y)
+                target, tx, ty = self._child_at(hwnd, *p0)
+                # Keep the whole drag in the control that got the press, like mouse capture would.
+                dx, dy = tx - p0[0], ty - p0[1]
+                down, up, _dbl, mk = w.BUTTON_MSGS[button]
+                _post(target, w.WM_MOUSEMOVE, 0, w.make_lparam(tx, ty))
+                _post(target, down, mk, w.make_lparam(tx, ty))
+                for i in range(1, steps + 1):
+                    px = p0[0] + (p1[0] - p0[0]) * i / steps + dx
+                    py = p0[1] + (p1[1] - p0[1]) * i / steps + dy
+                    _post(target, w.WM_MOUSEMOVE, mk, w.make_lparam(round(px), round(py)))
+                    time.sleep(duration / steps)
+                _post(target, up, 0, w.make_lparam(p1[0] + dx, p1[1] + dy))
+                return {'mode': mode, 'control': target}
+            self._prepare_foreground(hwnd)
+            s0 = self._screen_point(hwnd, start_x, start_y)
+            s1 = self._screen_point(hwnd, x, y)
+            w.mouse_move(*s0)
+            w.mouse_button(button, True)
+            try:
+                for i in range(1, steps + 1):
+                    w.mouse_move(round(s0[0] + (s1[0] - s0[0]) * i / steps), round(s0[1] + (s1[1] - s0[1]) * i / steps))
+                    time.sleep(duration / steps)
+            finally:
+                w.mouse_button(button, False)
+            return {'mode': mode, 'from': list(s0), 'to': list(s1)}
+
+    def scroll(self, x=None, y=None, direction='down', amount=3, window=None, mode='auto') -> dict:
+        if direction not in ('up', 'down', 'left', 'right'):
+            raise ValueError('direction must be up, down, left or right')
+        hwnd = self.resolve(window)
+        mode = self._mode(hwnd, mode)
+        delta = 120 * int(amount) * (1 if direction in ('up', 'right') else -1)
+        vertical = direction in ('up', 'down')
+        with self.lock:
+            if mode == 'background':
+                if x is None or y is None:
+                    raise ValueError('background scroll needs x and y')
+                cx, cy = self._client_point(hwnd, x, y)
+                target, _tx, _ty = self._child_at(hwnd, cx, cy)
+                cl, ct, _cw, _ch = w.client_rect(hwnd)
+                f = w.window_dpi_factor(hwnd)
+                lp = w.make_lparam(round(cl * f) + cx, round(ct * f) + cy)  # wheel messages carry screen coordinates
+                for _ in range(int(amount)):
+                    step = 120 if delta > 0 else -120
+                    _post(target, w.WM_MOUSEWHEEL if vertical else w.WM_MOUSEHWHEEL, (step & 0xFFFF) << 16, lp)
+                return {'mode': mode, 'control': target}
+            self._prepare_foreground(hwnd)
+            if x is not None and y is not None:
+                w.mouse_move(*self._screen_point(hwnd, x, y))
+            w.mouse_wheel(dy=delta if vertical else 0, dx=0 if vertical else delta)
+            return {'mode': mode, 'screen_point': list(w.cursor_pos())}
+
+    def cursor_position(self, window=None) -> dict:
+        hwnd = self.resolve(window)
+        sx, sy = w.cursor_pos()
+        if hwnd:
+            cl, ct, _cw, _ch = w.client_rect(hwnd)
+            f = w.window_dpi_factor(hwnd)
+            ix, iy = self._frame(hwnd).to_image(round((sx - cl) * f), round((sy - ct) * f))
+        else:
+            ix, iy = self._frame(0).to_image(sx, sy)
+        return {'x': ix, 'y': iy, 'screen': [sx, sy]}
+
+    # -- keyboard ---------------------------------------------------------------------
+    def type_text(self, text: str, window=None, mode='auto', control: int | None = None) -> dict:
+        hwnd = self.resolve(window)
+        mode = self._mode(hwnd, mode)
+        with self.lock:
+            if mode == 'background':
+                target = control or w.focused_control(hwnd)
+                for ch in text.replace('\r\n', '\n'):
+                    for unit in w._utf16('\r' if ch == '\n' else ch):
+                        _post(target, w.WM_CHAR, unit, 1)
+                return {'mode': mode, 'control': target, 'control_class': w.class_name(target), 'chars': len(text)}
+            self._prepare_foreground(hwnd)
+            w.type_unicode(text)
+            return {'mode': mode, 'chars': len(text)}
+
+    def key(self, keys: str, repeat: int = 1, hold: float = 0.0, window=None, mode='auto',
+            control: int | None = None) -> dict:
+        hwnd = self.resolve(window)
+        mode = self._mode(hwnd, mode)
+        repeat = max(1, min(100, int(repeat)))
+        with self.lock:
+            if mode == 'background':
+                vks = w.parse_keys(keys)
+                target = control or w.focused_control(hwnd)
+                alt = 0x12 in vks or 0xA4 in vks or 0xA5 in vks
+                down_msg, up_msg = (w.WM_SYSKEYDOWN, w.WM_SYSKEYUP) if alt else (w.WM_KEYDOWN, w.WM_KEYUP)
+                for _ in range(repeat):
+                    for vk in vks:
+                        _post(target, down_msg, vk, w.key_lparam(vk, False, alt))
+                    if hold:
+                        time.sleep(hold)
+                    for vk in reversed(vks):
+                        _post(target, up_msg, vk, w.key_lparam(vk, True, alt))
+                note = ('modifier keys are only posted as messages; apps that read the live keyboard state '
+                        'ignore them in background mode') if any(vk in w.MODIFIER_VKS for vk in vks) else None
+                out = {'mode': mode, 'control': target, 'control_class': w.class_name(target)}
+                if note:
+                    out['note'] = note
+                return out
+            self._prepare_foreground(hwnd)
+            w.key_events(w.parse_keys(keys), repeat, hold)
+            return {'mode': mode}
+
+    def set_text(self, text: str, window=None, control: int | None = None) -> dict:
+        """Replace a control's whole text with WM_SETTEXT (edit boxes, labels). Works in the background."""
+        hwnd = self.resolve(window)
+        if not hwnd:
+            raise ValueError('set_text needs a window')
+        target = control or w.focused_control(hwnd)
+        buf = ctypes.create_unicode_buffer(text)
+        ok = w.send(target, w.WM_SETTEXT, 0, ctypes.addressof(buf))
+        return {'control': target, 'control_class': w.class_name(target), 'ok': bool(ok)}
+
+    # -- windows ----------------------------------------------------------------------
+    def list_windows(self, query: str | None = None, include_hidden: bool = False) -> list[dict]:
+        out = []
+        q = (query or '').lower()
+        for hwnd in w.enum_windows(include_hidden):
+            title = w.window_text(hwnd)
+            if not title and not include_hidden:
+                continue
+            if w.user32.GetWindowLongPtrW(hwnd, w.GWL_EXSTYLE) & w.WS_EX_TOOLWINDOW and not include_hidden:
+                continue
+            if q:
+                pid = w.window_pid(hwnd)[0]
+                if q not in title.lower() and q not in _proc_name(pid).lower() and q not in w.class_name(hwnd).lower():
+                    continue
+            out.append(self.describe(hwnd))
+        return out
+
+    def list_controls(self, window, max_items: int = 300) -> list[dict]:
+        hwnd = self.resolve(window)
+        frame = self._frame(hwnd)
+        cl, ct, _cw, _ch = w.client_rect(hwnd)
+        f = w.window_dpi_factor(hwnd)
+        out = []
+        for child in w.enum_children(hwnd)[:max_items]:
+            l, t, cw, ch = w.window_rect(child)
+            x0, y0 = frame.to_image(round((l - cl) * f), round((t - ct) * f))
+            x1, y1 = frame.to_image(round((l - cl + cw) * f), round((t - ct + ch) * f))
+            out.append({'control': child, 'class': w.class_name(child), 'text': w.control_text(child, 200),
+                        'visible': bool(w.user32.IsWindowVisible(child)),
+                        'enabled': bool(w.user32.IsWindowEnabled(child)), 'rect': [x0, y0, x1 - x0, y1 - y0]})
+        return out
+
+    def window_action(self, window, action: str, x=None, y=None, width=None, height=None) -> dict:
+        hwnd = self.resolve(window)
+        if action == 'focus':
+            ok = w.focus_window(hwnd)
+            if not ok:
+                raise w.WinError('Windows refused to bring the window to the foreground')
+        elif action in w.SW:
+            w.show_window(hwnd, action)
+        elif action == 'close':
+            _post(hwnd, w.WM_CLOSE)
+        elif action in ('move', 'resize', 'move_resize'):
+            w.set_window_pos(hwnd, x, y, width, height)
+        elif action in ('topmost', 'not_topmost'):
+            w.set_window_pos(hwnd, topmost=action == 'topmost')
+        else:
+            raise ValueError('action must be focus, minimize, maximize, restore, show, show_noactivate, hide, '
+                             'close, move, resize, move_resize, topmost or not_topmost')
+        time.sleep(0.05)
+        if action in ('move', 'resize', 'move_resize', 'maximize', 'restore'):
+            self.frames.pop(hwnd, None)  # the client size changed; the next screenshot sets a new frame
+        return self.describe(hwnd) if w.is_window(hwnd) else {'hwnd': hwnd, 'closed': True}
+
+    # -- status ---------------------------------------------------------------------------
+    def status(self) -> dict:
+        import getpass
+        import os
+        import sys
+        fg = w.foreground_window()
+        return {
+            'user': getpass.getuser(), 'pid': os.getpid(), 'python': sys.executable,
+            'elevated': self.me['elevated'], 'integrity': self.me['integrity'], 'admin': w.is_admin(),
+            'session_id': w.session_id(),
+            'monitors': [m.as_dict() for m in w.monitors()], 'virtual_screen': list(w.virtual_screen()),
+            'cursor': list(w.cursor_pos()),
+            'foreground': self.describe(fg) if fg else None,
+            'note': None if self.me['elevated'] else
+            'Not elevated: windows of elevated apps (controllable=false) cannot receive input, and run_command '
+            'runs without admin rights. Restart the server with --elevate for admin-level control.',
+        }
+
+
+def _post(hwnd, msg, wparam=0, lparam=0):
+    try:
+        w.post(hwnd, msg, wparam, lparam)
+    except w.WinError as e:
+        if '(5)' in str(e):
+            raise w.WinError('access denied posting to the window (UIPI): it belongs to an elevated process. '
+                             'Run this server elevated (--elevate).') from e
+        raise
+
+
+def _proc_name(pid: int) -> str:
+    try:
+        return psutil.Process(pid).name()
+    except (psutil.Error, ValueError):
+        return ''
+
+
+def _pick(mons, index: int):
+    if not 0 <= index < len(mons):
+        raise ValueError(f'monitor must be 0..{len(mons) - 1} (or -1 for all); see list_monitors')
+    return mons[index]
+
+
+def _fit_scale(width: int, height: int, max_size: int) -> float:
+    if not max_size or max_size <= 0:
+        return 1.0
+    return min(1.0, max_size / max(width, height), math.sqrt(MAX_PIXELS / (width * height)))
+
+
+def _all_black(raw: bytes) -> bool:
+    # Sample instead of scanning everything; PrintWindow failures produce a fully black bitmap.
+    step = max(4, (len(raw) // 4 // 4096) * 4)
+    return not any(raw[i] | raw[i + 1] | raw[i + 2] for i in range(0, len(raw) - 3, step))
+
+
+def _encode(img, fmt: str) -> bytes:
+    buf = io.BytesIO()
+    fmt = fmt.lower()
+    if fmt in ('jpg', 'jpeg'):
+        img.save(buf, 'JPEG', quality=80)
+    elif fmt == 'webp':
+        img.save(buf, 'WEBP', quality=80)
+    else:
+        img.save(buf, 'PNG', optimize=False, compress_level=6)
+    return buf.getvalue()
