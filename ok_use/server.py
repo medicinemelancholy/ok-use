@@ -166,9 +166,16 @@ def build_server(desktop=None):
 
     @tool()
     def drag(start_x: float, start_y: float, x: float, y: float, button: str = 'left', window: Window = None,
-             mode: str = 'auto', duration: float = 0.4) -> dict:
-        """Press at (start_x, start_y), move to (x, y) over `duration` seconds and release."""
-        return desk.drag(start_x, start_y, x, y, button, window, mode, duration)
+             mode: str = 'auto', duration: float = 0.6, modifiers: str | None = None, hold: float = 0.15) -> dict:
+        """Press at (start_x, start_y), hold `hold` seconds, glide to (x, y) over `duration` seconds,
+        hover there briefly and release. modifiers (e.g. "ctrl" to copy, "shift") are held throughout.
+        mode="auto" uses real input even with `window` (focuses it and moves the cursor), because drag
+        and drop (OLE, Explorer, list reordering, Chromium) ignores posted messages. mode="background"
+        posts the drag to the control under the start point without touching the real mouse; it works
+        only where the app reads the button from the message itself (many games and custom-drawn views)
+        and fails or stops early where it captures the mouse or checks the real button (common-control
+        sliders, scroll bars, Tk, WinUI, Explorer). Check with a screenshot. For multi-stage drags use mouse_down, mouse_move (repeatable) and mouse_up."""
+        return desk.drag(start_x, start_y, x, y, button, window, mode, duration, modifiers, hold)
 
     @tool()
     def scroll(x: float | None = None, y: float | None = None, direction: str = 'down', amount: int = 3,

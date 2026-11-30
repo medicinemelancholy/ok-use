@@ -47,6 +47,7 @@ class Desktop:
         self.frames: dict[int, Frame] = {}  # 0 = screen, else hwnd
         self.lock = threading.RLock()
         self.me = w.process_token_info()
+        self.held: dict[int, dict] = {}  # buttons pressed with mouse_down: hwnd (0 = real input) -> state
 
     # -- targets ------------------------------------------------------------------
     def resolve(self, window: str | int | None) -> int:
@@ -280,38 +281,98 @@ class Desktop:
         with self.lock:
             if mode == 'background':
                 cx, cy = self._client_point(hwnd, x, y)
+                held = self.held.get(hwnd)
+                if held:  # a button is down: keep moving inside the control that got the press
+                    target, dx, dy = held['control'], held['dx'], held['dy']
+                    _post(target, w.WM_MOUSEMOVE, self._held_mk(hwnd), w.make_lparam(cx + dx, cy + dy))
+                    return {'mode': mode, 'control': target, 'buttons_down': sorted(held['buttons'])}
                 target, tx, ty = self._child_at(hwnd, cx, cy)
                 _post(target, w.WM_MOUSEMOVE, 0, w.make_lparam(tx, ty))
                 return {'mode': mode, 'control': target}
             self._prepare_foreground(hwnd)
             sx, sy = self._screen_point(hwnd, x, y)
-            w.mouse_move(sx, sy)
+            if self.held.get(0):  # dragging with real input: glide so the app sees the motion
+                _glide(w.cursor_pos(), (sx, sy), 0.15)
+            else:
+                w.mouse_move(sx, sy)
             return {'mode': mode, 'screen_point': [sx, sy]}
+
+    def _held_mk(self, key: int) -> int:
+        held = self.held.get(key)
+        return sum(w.BUTTON_MSGS[b][3] for b in held['buttons']) if held else 0
 
     def mouse_button(self, action: str, button='left', x=None, y=None, window=None, mode='auto') -> dict:
         """Press (action='down') or release (action='up') a button, for custom drags."""
+        if button not in w.BUTTON_MSGS:
+            raise ValueError('button must be left, right or middle')
         hwnd = self.resolve(window)
         mode = self._mode(hwnd, mode)
+        down_msg, up_msg, _dbl, flag = w.BUTTON_MSGS[button]
         with self.lock:
             if mode == 'background':
                 if x is None or y is None:
                     raise ValueError('background mouse_down/up need x and y')
                 cx, cy = self._client_point(hwnd, x, y)
-                target, tx, ty = self._child_at(hwnd, cx, cy)
-                down, up, _dbl, mk = w.BUTTON_MSGS[button]
-                _post(target, down if action == 'down' else up, mk if action == 'down' else 0,
-                      w.make_lparam(tx, ty))
+                held = self.held.get(hwnd)
+                if action == 'down':
+                    if not held:
+                        target, tx, ty = self._child_at(hwnd, cx, cy)
+                        held = self.held[hwnd] = {'control': target, 'dx': tx - cx, 'dy': ty - cy, 'buttons': set()}
+                    held['buttons'].add(button)
+                    target, lp = held['control'], w.make_lparam(cx + held['dx'], cy + held['dy'])
+                    _post(target, w.WM_MOUSEMOVE, self._held_mk(hwnd) & ~flag, lp)
+                    _post(target, down_msg, self._held_mk(hwnd), lp)
+                else:
+                    if held:
+                        held['buttons'].discard(button)
+                        target, lp = held['control'], w.make_lparam(cx + held['dx'], cy + held['dy'])
+                        _post(target, w.WM_MOUSEMOVE, self._held_mk(hwnd) | flag, lp)
+                        _post(target, up_msg, self._held_mk(hwnd), lp)
+                        if not held['buttons']:
+                            del self.held[hwnd]
+                    else:
+                        target, tx, ty = self._child_at(hwnd, cx, cy)
+                        _post(target, up_msg, 0, w.make_lparam(tx, ty))
                 return {'mode': mode, 'control': target}
             self._prepare_foreground(hwnd)
             if x is not None and y is not None:
-                w.mouse_move(*self._screen_point(hwnd, x, y))
-            w.mouse_button(button, action == 'down')
+                sx, sy = self._screen_point(hwnd, x, y)
+                if action == 'up' and self.held.get(0):
+                    _glide(w.cursor_pos(), (sx, sy), 0.15)
+                    _hover(sx, sy)
+                else:
+                    w.mouse_move(sx, sy)
+            if action == 'down':
+                time.sleep(0.03)
+                w.mouse_button(button, True)
+                self.held.setdefault(0, {'buttons': set()})['buttons'].add(button)
+            else:
+                w.mouse_button(button, False)
+                held = self.held.get(0)
+                if held:
+                    held['buttons'].discard(button)
+                    if not held['buttons']:
+                        del self.held[0]
             return {'mode': mode, 'screen_point': list(w.cursor_pos())}
 
-    def drag(self, start_x, start_y, x, y, button='left', window=None, mode='auto', duration=0.4) -> dict:
+    def drag(self, start_x, start_y, x, y, button='left', window=None, mode='auto', duration=0.6,
+             modifiers=None, hold=0.15) -> dict:
+        """Press at the start point, move to the end point and release.
+
+        auto mode uses real input (foreground) even for a window: drag and drop between controls or
+        windows (OLE, DragDetect, Explorer, Chromium) reads the real mouse state and ignores posted
+        messages. mode="background" posts the drag to the control under the start point. That works
+        only where the app takes the button state from the message (many games, custom-drawn views).
+        It fails where the app calls SetCapture (Windows drops a background capture because the real
+        button is up: common-control sliders stop early), runs a modal loop on the real mouse (scroll
+        bars, title bars) or checks GetKeyState (Tk)."""
+        if button not in w.BUTTON_MSGS:
+            raise ValueError('button must be left, right or middle')
         hwnd = self.resolve(window)
-        mode = self._mode(hwnd, mode)
-        steps = max(2, min(60, int(duration * 60)))
+        mode = 'foreground' if mode == 'auto' else self._mode(hwnd, mode)
+        mods = w.parse_keys(modifiers) if modifiers else []
+        duration = max(0.05, float(duration))
+        down_msg, up_msg, _dbl, flag = w.BUTTON_MSGS[button]
         with self.lock:
             if mode == 'background':
                 p0 = self._client_point(hwnd, start_x, start_y)
@@ -319,28 +380,47 @@ class Desktop:
                 target, tx, ty = self._child_at(hwnd, *p0)
                 # Keep the whole drag in the control that got the press, like mouse capture would.
                 dx, dy = tx - p0[0], ty - p0[1]
-                down, up, _dbl, mk = w.BUTTON_MSGS[button]
-                _post(target, w.WM_MOUSEMOVE, 0, w.make_lparam(tx, ty))
-                _post(target, down, mk, w.make_lparam(tx, ty))
-                for i in range(1, steps + 1):
-                    px = p0[0] + (p1[0] - p0[0]) * i / steps + dx
-                    py = p0[1] + (p1[1] - p0[1]) * i / steps + dy
-                    _post(target, w.WM_MOUSEMOVE, mk, w.make_lparam(round(px), round(py)))
-                    time.sleep(duration / steps)
-                _post(target, up, 0, w.make_lparam(p1[0] + dx, p1[1] + dy))
-                return {'mode': mode, 'control': target}
+                mk = flag | (0x4 if 0x10 in mods else 0) | (0x8 if 0x11 in mods else 0)
+
+                def at(px, py):
+                    return w.make_lparam(round(px) + dx, round(py) + dy)
+
+                _post(target, w.WM_MOUSEMOVE, mk & ~flag, at(*p0))
+                _post(target, down_msg, mk, at(*p0))
+                time.sleep(hold)
+                for px, py in _path(p0, p1, duration):
+                    _post(target, w.WM_MOUSEMOVE, mk, at(px, py))
+                    time.sleep(_STEP)
+                for px, py in _jitter(p1):
+                    _post(target, w.WM_MOUSEMOVE, mk, at(px, py))
+                    time.sleep(0.03)
+                _post(target, up_msg, mk & ~flag, at(*p1))
+                time.sleep(0.05)
+                return {'mode': mode, 'control': target, 'control_class': w.class_name(target),
+                        'from': list(p0), 'to': list(p1)}
             self._prepare_foreground(hwnd)
             s0 = self._screen_point(hwnd, start_x, start_y)
             s1 = self._screen_point(hwnd, x, y)
             w.mouse_move(*s0)
-            w.mouse_button(button, True)
+            time.sleep(0.05)  # let the app see the hover before the press
+            w._send_inputs([w._key_input(vk, False) for vk in mods])
+            pressed = False
             try:
-                for i in range(1, steps + 1):
-                    w.mouse_move(round(s0[0] + (s1[0] - s0[0]) * i / steps), round(s0[1] + (s1[1] - s0[1]) * i / steps))
-                    time.sleep(duration / steps)
+                w.mouse_button(button, True)
+                pressed = True
+                time.sleep(hold)  # press-and-hold: many controls start a drag only after a short hold
+                _glide(s0, s1, duration)
+                _hover(*s1)  # drop targets (OLE DragOver) need a few moves over them before the drop
             finally:
-                w.mouse_button(button, False)
-            return {'mode': mode, 'from': list(s0), 'to': list(s1)}
+                if pressed:
+                    w.mouse_button(button, False)
+                w._send_inputs([w._key_input(vk, True) for vk in reversed(mods)])
+            time.sleep(0.05)
+            end = w.cursor_pos()
+            out = {'mode': mode, 'from': list(s0), 'to': list(s1)}
+            if abs(end[0] - s1[0]) > 2 or abs(end[1] - s1[1]) > 2:
+                out['warning'] = f'the cursor ended at {list(end)}, not at the target'
+            return out
 
     def scroll(self, x=None, y=None, direction='down', amount=3, window=None, mode='auto') -> dict:
         if direction not in ('up', 'down', 'left', 'right'):
@@ -503,6 +583,55 @@ class Desktop:
             'Not elevated: windows of elevated apps (controllable=false) cannot receive input, and run_command '
             'runs without admin rights. Restart the server with --elevate for admin-level control.',
         }
+
+
+_STEP = 1 / 120  # seconds between drag moves
+
+
+def _drag_threshold() -> int:
+    """Pixels the mouse must move with a button down before Windows (DragDetect, OLE) calls it a drag."""
+    return max(w.user32.GetSystemMetrics(68), w.user32.GetSystemMetrics(69), 4)  # SM_CXDRAG, SM_CYDRAG
+
+
+def _path(p0, p1, duration: float):
+    """Points from p0 to p1: first a step just past the drag threshold, then an eased glide."""
+    import math
+    (x0, y0), (x1, y1) = p0, p1
+    dist = math.hypot(x1 - x0, y1 - y0)
+    if dist < 1:
+        return [p1]
+    points = []
+    nudge = _drag_threshold() + 2
+    if dist > nudge * 2:  # cross the drag threshold early and slowly, like a hand does
+        for i in (1, 2, 3):
+            f = nudge * i / 3 / dist
+            points.append((x0 + (x1 - x0) * f, y0 + (y1 - y0) * f))
+    start = nudge / dist if dist > nudge * 2 else 0
+    steps = max(4, min(240, int(duration / _STEP)))
+    for i in range(1, steps + 1):
+        t = i / steps
+        e = start + (1 - start) * (t * t * (3 - 2 * t))  # smoothstep: slow start and end
+        points.append((x0 + (x1 - x0) * e, y0 + (y1 - y0) * e))
+    return points
+
+
+def _jitter(p):
+    """A few moves around the end point, then exactly on it, so drop targets register the hover."""
+    x, y = p
+    return [(x + 1, y), (x, y + 1), (x - 1, y), (x, y), (x, y)]
+
+
+def _glide(s0, s1, duration: float):
+    """Move the real cursor from s0 to s1 along _path."""
+    for px, py in _path(s0, s1, duration):
+        w.mouse_move(round(px), round(py))
+        time.sleep(_STEP)
+
+
+def _hover(x: int, y: int):
+    for px, py in _jitter((x, y)):
+        w.mouse_move(round(px), round(py))
+        time.sleep(0.03)
 
 
 def _post(hwnd, msg, wparam=0, lparam=0):
