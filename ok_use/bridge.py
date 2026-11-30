@@ -142,7 +142,9 @@ class Bridge:
 
 def run_stdio(local: bool = False):
     """The stdio entry point: bridge to the elevated server when possible, otherwise serve in-process."""
-    from . import task, win32
+    from . import task, updates, win32
+    # Daily update check, opted-in patch install and skill sync: never delays or blocks the agent.
+    threading.Thread(target=updates.on_start, kwargs={'log': _log}, daemon=True, name='ok-use-updates').start()
     if not local and not win32.is_admin() and task.exists():
         try:
             info = start_server()

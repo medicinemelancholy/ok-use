@@ -52,6 +52,8 @@ Playwright to it: that needs the browser restarted with remote debugging and the
 no prompts, full DOM control. Use the window tools only for what Playwright cannot reach (permission prompts, \
 native file dialogs).
 
+SCRIPTS. For multi-step work (fill several fields then submit, check a state right before acting, loop until something appears) write a short Python script instead of one call per step: `from ok_use.client import connect; ok = connect()` gives every tool as a method (ok.find_elements(window=...), ok.element_action(...), ok.screenshot(window=..., path="x.png")), through the same elevated server. Run it with this server's Python (get_status reports it as "python"; use python.exe, not pythonw.exe).
+
 COORDINATES. Pixels of the latest screenshot of the same target (the screen, or one window), so take a \
 screenshot of a target before clicking by coordinates. find_elements rects use the same frame.
 TARGETS. Omit `window` to act on the screen with real input (moves the user's cursor). Pass `window` (hwnd from \
@@ -147,7 +149,12 @@ def build_server(desktop=None):
         browser, ok-use's Playwright browser, Electron app, elevated) and the plan for it: which tools to use.
         Call it once per new app before choosing between find_elements and screenshots."""
         from .advisor import classify
-        return classify(desk, uia, window)
+        from . import updates
+        out = classify(desk, uia, window)
+        note = updates.notice()
+        if note:
+            out['update_notice'] = note
+        return out
 
     @tool()
     def find_elements(window: Window = None, name: str | None = None, role: str | None = None,
@@ -195,7 +202,13 @@ def build_server(desktop=None):
     @tool()
     def get_status() -> dict:
         """Server privileges (elevated, integrity), user, session, monitors and the foreground window."""
-        return desk.status()
+        from . import updates
+        out = desk.status()
+        out['update'] = updates.status()
+        note = updates.notice()
+        if note:
+            out['update_notice'] = note
+        return out
 
     # -- mouse -------------------------------------------------------------------------
     @tool()
@@ -588,7 +601,8 @@ def _log_to_file():
     sys.stdout = sys.stdout or f
 
 
-COMMANDS = ['serve', 'setup', 'uninstall', 'status', 'config', 'install-task', 'uninstall-task']
+COMMANDS = ['serve', 'setup', 'uninstall', 'status', 'update', 'skill', 'config', 'install-task',
+            'uninstall-task']
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -614,6 +628,11 @@ def main(argv: list[str] | None = None) -> int:
                         help='setup: configure only this agent (repeatable; default: every one found)')
     parser.add_argument('--keep-builtin', action='store_true',
                         help='setup: do not deny the built-in computer-use tools in Claude Code')
+    parser.add_argument('--auto-update', choices=['fixes', 'off'],
+                        help='setup/update: install bug-fix (patch) releases automatically, or not (default: ask '
+                             'when run interactively, else off)')
+    parser.add_argument('--install', metavar='VERSION', nargs='?', const='patch',
+                        help='update: install the latest patch now (or VERSION) once no agent uses ok-use')
     parser.add_argument('--user', help=argparse.SUPPRESS)
     parser.add_argument('--result', help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -621,7 +640,13 @@ def main(argv: list[str] | None = None) -> int:
 
     from . import install
     if args.command == 'setup':
-        return install.setup(args.port, idle, not args.no_admin, args.at_logon, args.agent, not args.keep_builtin)
+        return install.setup(args.port, idle, not args.no_admin, args.at_logon, args.agent, not args.keep_builtin,
+                             args.auto_update)
+    if args.command == 'update':
+        return install.update_command(args.auto_update, args.install)
+    if args.command == 'skill':
+        print(install.install_skill())
+        return 0
     if args.command == 'uninstall':
         return install.uninstall()
     if args.command == 'status':

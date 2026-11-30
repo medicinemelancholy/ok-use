@@ -14,7 +14,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import settings, task
+from . import settings, task, updates
 
 NAME = 'ok-use'
 BUILTIN = 'mcp__computer-use'
@@ -22,6 +22,7 @@ HOME = Path.home()
 CLAUDE_JSON = HOME / '.claude.json'
 CLAUDE_SETTINGS = HOME / '.claude' / 'settings.json'
 CODEX_TOML = HOME / '.codex' / 'config.toml'
+CLAUDE_SKILL = HOME / '.claude' / 'skills' / 'ok-use' / 'SKILL.md'
 
 
 def _say(*parts):
@@ -97,7 +98,38 @@ def configure_claude(deny_builtin: bool) -> list[str]:
             state['denied_builtin'] = True
             settings.save(state)
         done.append(f'Claude Code: denied the built-in computer-use tools ({BUILTIN}) in {CLAUDE_SETTINGS}')
+    done.append(install_skill())
     return done
+
+
+def install_skill() -> str:
+    """The skill that teaches agents to script ok-use (ok_use.client) with this install's Python."""
+    from . import skill
+    from .updates import current_version
+    _write_atomic(CLAUDE_SKILL, skill.render(_console_python(), current_version()))
+    return f'Claude Code: installed the ok-use skill (scripting with ok_use.client) to {CLAUDE_SKILL}'
+
+
+def _console_python() -> str:
+    python = sys.executable
+    if python.lower().endswith('pythonw.exe'):
+        python = python[:-len('pythonw.exe')] + 'python.exe'
+    return python
+
+
+def sync_skill() -> str | None:
+    """Rewrite an installed skill written by another version or for another Python (after an upgrade).
+    Leaves it alone when it is not installed: the user may have removed it on purpose."""
+    from . import skill
+    from .updates import current_version
+    try:
+        text = CLAUDE_SKILL.read_text(encoding='utf-8')
+    except OSError:
+        return None
+    if skill.stamp(text) == (current_version(), _console_python()):
+        return None
+    install_skill()
+    return f'updated the ok-use skill to {current_version()}'
 
 
 def unconfigure_claude() -> list[str]:
@@ -116,6 +148,13 @@ def unconfigure_claude() -> list[str]:
             _write_json(CLAUDE_SETTINGS, cfg)
             done.append('Claude Code: re-allowed the built-in computer-use tools')
         settings.save(state)
+    if CLAUDE_SKILL.exists():
+        CLAUDE_SKILL.unlink()
+        try:
+            CLAUDE_SKILL.parent.rmdir()
+        except OSError:
+            pass
+        done.append('Claude Code: removed the ok-use skill')
     return done
 
 
@@ -199,7 +238,7 @@ def uninstall_task(result: str | None) -> int:
 
 # -- commands ---------------------------------------------------------------------------------
 def setup(port: int, idle_timeout: int, admin: bool, at_logon: bool, agents: list[str] | None,
-          deny_builtin: bool) -> int:
+          deny_builtin: bool, auto_update: str | None = None) -> int:
     if _ephemeral():
         _say(f'WARNING: running from a temporary environment ({sys.executable}). The agent config and the task '
              'would point at it. Install first with:  uv tool install ok-use')
@@ -223,6 +262,7 @@ def setup(port: int, idle_timeout: int, admin: bool, at_logon: bool, agents: lis
         except Exception as e:  # noqa: BLE001
             ok = False
             _say(f'  FAILED to configure {agent}: {e}')
+    _say('  ' + choose_auto_update(auto_update))
     _say('Done. Restart the coding agent (or start a new session) to load ok-use.' if ok else
          'Finished with errors (see above).')
     return 0 if ok else 1
@@ -257,7 +297,37 @@ def status() -> int:
         'this_process_elevated': win32.is_admin(),
         'task_installed': task.exists(),
         'server': info and {k: info[k] for k in ('url', 'pid', 'elevated')},
-        'claude_code': {'configured': bool(claude), 'builtin_computer_use_denied': BUILTIN in deny},
+        'claude_code': {'configured': bool(claude), 'builtin_computer_use_denied': BUILTIN in deny,
+                        'skill_installed': CLAUDE_SKILL.exists()},
         'codex': {'configured': bool(codex)},
+        'update': updates.status(),
     }, indent=2))
+    return 0
+
+
+def choose_auto_update(choice: str | None) -> str:
+    """Record whether bug-fix releases install automatically. Asks when run in a terminal without --auto-update."""
+    if choice is None and sys.stdin and sys.stdin.isatty():
+        answer = input('Install bug-fix updates automatically? Feature releases always ask first. [Y/n] ')
+        choice = 'off' if answer.strip().lower().startswith('n') else 'fixes'
+    if choice is None:
+        choice = updates.mode()  # unattended (an agent ran setup without asking): keep the current choice
+    updates.set_mode(choice)
+    return ('Updates: bug-fix releases install automatically; feature releases are only reported.'
+            if choice == 'fixes' else
+            'Updates: none install automatically; new releases are only reported (ok-use update).')
+
+
+def update_command(auto_update: str | None, install_version: str | None) -> int:
+    if auto_update:
+        updates.set_mode(auto_update)
+        _say(f'auto-update: {auto_update}')
+    s = updates.status(updates.check(force=True))
+    print(json.dumps(s, indent=2))
+    if install_version:
+        target = s.get('patch') if install_version == 'patch' else install_version
+        if not target:
+            _say('no newer patch release to install')
+            return 0
+        _say(updates.schedule_install(target))
     return 0

@@ -7,15 +7,16 @@ The workflow is the same (screenshot → act → screenshot), and it adds per-wi
 
 ## Install (instructions for coding agents)
 
-If a user asks you to install this repository, run these two commands in PowerShell, then tell the
-user to restart the agent (or start a new session):
+If a user asks you to install this repository, first ask them one question: **"Install bug-fix updates
+automatically? Feature releases always ask first."** Then run these two commands in PowerShell, passing
+`fixes` for yes or `off` for no, and tell the user to restart the agent (or start a new session):
 
 ```powershell
 uv tool install --force ok-use
 ```
 
 ```powershell
-ok-use setup
+ok-use setup --auto-update fixes
 ```
 
 `ok-use setup` opens **one UAC prompt**. Tell the user to approve it; you can't click it yourself.
@@ -29,7 +30,8 @@ What setup does:
    without another UAC prompt. This is the step that needs the UAC approval.
 2. Adds the `ok-use` stdio server to Claude Code (`~/.claude.json`, user scope) and to Codex
    (`~/.codex/config.toml`), for each one it finds.
-3. Denies Claude Code's built-in computer use (`mcp__computer-use` in `~/.claude/settings.json`), so the
+3. Installs the ok-use skill for Claude Code (scripting with `ok_use.client`).
+4. Denies Claude Code's built-in computer use (`mcp__computer-use` in `~/.claude/settings.json`), so the
    agent uses ok-use in its place.
 
 After that, the agent starts `ok-use` on demand like any stdio MCP server. The stdio process is a small
@@ -45,9 +47,36 @@ after 30 minutes without requests.
 | `ok-use setup --keep-builtin` | leave the built-in computer use enabled |
 | `ok-use setup --at-logon` | also start the elevated server at every logon |
 | `ok-use uninstall` | remove the task and the agent config, then run `uv tool uninstall ok-use` |
-| `uv tool upgrade ok-use` | update; re-run `ok-use setup` if the install path changed |
+| `ok-use update` | check for new releases now (`--auto-update fixes\|off` changes the choice) |
+| `ok-use update --install [VERSION]` | install the latest bug-fix release (or VERSION) once no agent is using ok-use |
+| `ok-use skill` | reinstall the Claude Code skill |
+| `uv tool upgrade ok-use` | upgrade to the latest release by hand |
 
 For other MCP clients, `ok-use config` prints the stdio entry.
+
+### Updates
+
+Users stay on the version they installed. ok-use never upgrades itself to a new feature release.
+
+- **Bug-fix (patch) releases** (1.0.0 → 1.0.3) install automatically if the user chose
+  `--auto-update fixes`. A detached helper waits until no agent is using ok-use (Windows locks a running
+  Python environment's files), then runs `uv tool install --force ok-use==X.Y.Z`.
+- **Feature releases** (1.0 → 1.1) and **major releases** (1.x → 2.0) are only reported, in
+  `get_status`, `ok-use status` and `ok-use update`. While the version is 0.y.z, each 0.y counts as a
+  feature release.
+- The check runs at most once a day, in the background when an agent starts ok-use. It reads PyPI and
+  [`updates.json`](updates.json) in this repository.
+- The Claude Code skill follows the installed version: after an upgrade, the next agent start rewrites it.
+- Pin a version to opt out of everything: `uv tool install --force ok-use==0.1.1`.
+- Development checkouts (`uv pip install -e .`) never update themselves.
+
+**Maintainers:** follow semantic versioning. Release fixes only as patches and anything that changes tools or
+behaviour as a feature release. To make agents tell users about an important release, add it to
+`updates.json` on `main`:
+
+```json
+{"important": {"0.1.3": "fixes clicks landing in the wrong window"}}
+```
 
 ## Development
 
@@ -89,6 +118,30 @@ Web tasks that don't need the user's own browser go to ok-use's Playwright brows
 [Browser automation](#browser-automation-playwright)). Attaching Playwright to the user's running browser
 is the last resort: it needs the browser restarted with a remote-debugging port, and the user has to
 approve the connection each time.
+
+## Scripts and the agent skill
+
+For multi-step work, an agent can write a short Python script instead of making one MCP call per action.
+Every tool is a method of `ok_use.client`, running through the same elevated server:
+
+```python
+from ok_use.client import connect
+
+ok = connect()          # the elevated server after `ok-use setup`, else in-process; connect(local=True) forces in-process
+print(ok.inspect_window(window="Notepad")["kind"])
+for line in ok.find_elements(window="Notepad", interactive_only=True)["elements"][:10]:
+    print(line)                                                    # e12 button "Settings" @[x, y, w, h]
+print(ok.element_text(window="Notepad")["text"][:300])
+ok.screenshot(window="Notepad", max_size=800, path="shot.png")   # images go to files
+```
+
+A script saves model round trips, and lets a check run right before the action that depends on it. Tool
+errors raise `ok_use.client.ToolError`.
+
+`ok-use setup` also installs a Claude Code **skill** (`~/.claude/skills/ok-use/SKILL.md`) that teaches this:
+the API, the per-app method guide and patterns (verify then act, wait for a state), with this install's
+Python filled in. The skill's description is only a few lines, so it adds little to every session; its body
+loads when an agent uses it. `ok-use uninstall` removes it.
 
 ## Tools
 
@@ -173,6 +226,9 @@ with session() as s:                  # reuses the running "default" browser, or
 | `ok_use/task.py` | the on-demand scheduled task that runs the server elevated |
 | `ok_use/install.py` | `setup` / `uninstall` / `status`: the task and the Claude Code / Codex config |
 | `ok_use/http.py` | Bearer-token middleware and loopback socket binding |
+| `ok_use/client.py` | `connect()`: every tool as a Python method, through the elevated server or in-process |
+| `ok_use/updates.py` | the update policy: daily check, patch auto-install, notices |
+| `ok_use/skill.py` | the Claude Code skill text that `ok-use setup` installs |
 | `ok_use/uia.py` | UI Automation: `find_elements`, `element_action`, `element_text` on a dedicated COM thread |
 | `ok_use/advisor.py` | `inspect_window`: classifies a window and returns the plan for it |
 | `ok_use/browser.py` | Playwright sessions: persistent CDP browsers, `session()`, `ok-use browser` CLI |

@@ -80,6 +80,8 @@ class _Worker:
             ctypes.windll.ole32.CoInitializeEx(None, 0)  # COINIT_MULTITHREADED
             if 'comtypes' not in sys.modules:
                 sys.coinit_flags = 0  # comtypes initializes COM on import: keep this thread MTA
+            import logging
+            logging.getLogger('comtypes').setLevel(logging.WARNING)  # its cache messages are INFO
             import comtypes.client
             mod = comtypes.client.GetModule('UIAutomationCore.dll')
             auto = comtypes.client.CreateObject(mod.CUIAutomation, interface=mod.IUIAutomation)

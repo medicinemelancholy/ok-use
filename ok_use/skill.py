@@ -1,0 +1,129 @@
+"""The ok-use agent skill: written by `ok-use setup` to ~/.claude/skills/ok-use/SKILL.md.
+
+It teaches an agent to drive the Windows desktop with short Python scripts through ok_use.client, for the
+multi-step work where one MCP call per action costs a model round trip each. The interpreter path is filled
+in at install time.
+"""
+from __future__ import annotations
+
+import re
+
+NAME = 'ok-use'
+
+TEMPLATE = r'''---
+name: ok-use
+description: Automate or inspect Windows desktop apps and windows (native apps, games, the user's own browser) by writing short Python scripts against ok-use, instead of one ok-use MCP call per action. Use for multi-step sequences (fill several fields then submit, read a dialog then click, repeat until a state appears), for reading app text without screenshots, and whenever a step must be checked right before the action that depends on it.
+---
+
+<!-- ok-use-skill: {version} | {python} -->
+
+# ok-use desktop scripts
+
+Run scripts with ok-use's Python (it has ok-use and its dependencies installed):
+
+```
+{python} script.py
+```
+
+Write the script to a scratch/temp folder, not into the user's project. Print what you need to see;
+keep the output small (it is what enters your context).
+
+## The API
+
+```python
+from ok_use.client import connect, ToolError
+
+ok = connect()        # the elevated ok-use server when installed (admin apps work), else in-process
+```
+
+Every ok-use MCP tool is a method with the same name and keyword arguments, returning the tool's JSON result
+as a dict (a tool error raises `ToolError`). The ones you need most:
+
+| Call | Returns |
+| --- | --- |
+| `ok.list_windows(query="notepad")` | `{{"windows": [{{hwnd, title, process, class, ...}}]}}` |
+| `ok.inspect_window(window=...)` | `{{"kind": ..., "plan": [...]}}`: which approach fits this app |
+| `ok.find_elements(window=..., name=..., role="button\|edit\|...", interactive_only=True, include_offscreen=True)` | `{{"elements": ['e12 button "Save" @[x, y, w, h] value="..." on ...']}}` |
+| `ok.element_action(element="e12", action="invoke\|toggle\|select\|expand\|collapse\|set_value", value=...)` | the element's new state; runs in the background, never takes the user's foreground |
+| `ok.element_text(window=...)` or `(element="e12")` | `{{"text": ...}}`: page text, a field's value, a dialog's labels |
+| `ok.screenshot(window=..., max_size=800, path="shot.png")` | info dict; the image is written to `path`: open it with your file-reading tool to look |
+| `ok.click(x=, y=, window=, mode="background"\|"foreground")`, `ok.type_text(text=, window=, mode=)`, `ok.key(keys="ctrl+s", window=)`, `ok.scroll(...)`, `ok.drag(...)` | coordinate input, in the frame of the latest screenshot of that window |
+| `ok.wait(seconds=1)`, `ok.launch(target=...)`, `ok.window_action(window=, action="close")` | |
+
+`window` is an hwnd, a title substring, `"pid:1234"` or `"process:notepad.exe"`.
+Element ids (`e12`) come from `find_elements`; look them up again after the UI changes.
+
+## Choose the method per app
+
+Call `inspect_window` once per new app and follow its `plan`:
+
+- **Accessible apps** (Win32, WinForms, WPF, WinUI, Explorer, Office, Qt 6, Electron): `find_elements` +
+  `element_action` + `element_text`. No coordinates, works on covered windows, costs far less than images.
+- **Games and custom-drawn apps** (no accessibility tree): `screenshot` (small `max_size`), then
+  `click`/`key`/`type_text`/`drag`; `mode="foreground"` when background input has no effect.
+- **The user's own browser**: `element_text` / `find_elements` / `element_action` on its window. Never
+  restart it or attach a debugger to it. For other web work use ok-use's own Playwright browser
+  (`ok.playwright_env()` explains it).
+
+## Patterns
+
+Check right before acting, in the same script, so nothing can change in between:
+
+```python
+from ok_use.client import connect
+import re, sys
+
+ok = connect()
+want = {{"Name": "ok-use", "Owner": "ok-oldking"}}
+fields = {{}}
+for line in ok.find_elements(window="Edge", role="edit", include_offscreen=True)["elements"]:
+    for label in want:
+        if f'"{{label}}' in line:
+            fields[label] = line.split()[0]
+for label, value in want.items():
+    ok.element_action(element=fields[label], action="set_value", value=value)
+current = {{l: re.search(r'value="([^"]*)"', ok.find_elements(window="Edge", name=l, role="edit",
+           include_offscreen=True)["elements"][0]) for l in want}}
+if any(m is None or m.group(1) != want[l] for l, m in current.items()):
+    sys.exit(f"not submitted, values differ: {{current}}")
+button = ok.find_elements(window="Edge", name="Submit", role="button", include_offscreen=True)["elements"][0]
+print(ok.element_action(element=button.split()[0], action="invoke"))
+```
+
+Wait for a state instead of sleeping blindly:
+
+```python
+import time
+for _ in range(20):
+    if ok.find_elements(window="Setup", name="Finish", role="button")["elements"]:
+        break
+    time.sleep(0.5)
+```
+
+Look at a screen only when needed, small:
+
+```python
+info = ok.screenshot(window="Game", max_size=640, path="game.png")
+print(info["image_size"])   # then open game.png to see it
+```
+
+## Rules
+
+- Do not type passwords or other secrets, and do not submit forms the user did not ask for.
+- If an action needs the window in front (element_action says so, or a game ignores background input),
+  prefer `mode="foreground"` only when the user is not actively typing; it moves their focus.
+- Other agents may use the same desktop: keep foreground actions short.
+'''
+
+
+STAMP = re.compile(r'<!-- ok-use-skill: (\S+) \| (.+?) -->')
+
+
+def render(python: str, version: str) -> str:
+    return TEMPLATE.format(python=python, version=version)
+
+
+def stamp(text: str) -> tuple[str, str] | None:
+    """(version, python) recorded in an installed SKILL.md."""
+    m = STAMP.search(text)
+    return (m.group(1), m.group(2)) if m else None
