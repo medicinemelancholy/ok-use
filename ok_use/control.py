@@ -261,16 +261,20 @@ class Desktop:
                         'client_point': [cx, cy]}
             self._prepare_foreground(hwnd)
             if x is not None and y is not None:
-                sx, sy = self._screen_point(hwnd, x, y)
-                w.mouse_move(sx, sy)
+                _move_and_hover(*self._screen_point(hwnd, x, y))
             sx, sy = w.cursor_pos()
-            w._send_inputs([w._key_input(vk, False) for vk in mods])
+            for vk in mods:
+                w._send_inputs([w._key_input(vk, False)])
+                time.sleep(w.CHORD_GAP)
             try:
                 for i in range(clicks):
                     w.mouse_button(button, True)
+                    # Stay down long enough for apps that poll the button each frame; a double click
+                    # keeps both clicks well inside the system double-click time.
+                    time.sleep(w.KEY_HOLD if clicks == 1 else 0.03)
                     w.mouse_button(button, False)
                     if i + 1 < clicks:
-                        time.sleep(0.03)
+                        time.sleep(0.04)
             finally:
                 w._send_inputs([w._key_input(vk, True) for vk in reversed(mods)])
             return {'mode': mode, 'screen_point': [sx, sy]}
@@ -444,8 +448,13 @@ class Desktop:
                 return {'mode': mode, 'control': target}
             self._prepare_foreground(hwnd)
             if x is not None and y is not None:
-                w.mouse_move(*self._screen_point(hwnd, x, y))
-            w.mouse_wheel(dy=delta if vertical else 0, dx=0 if vertical else delta)
+                _move_and_hover(*self._screen_point(hwnd, x, y))
+            # One wheel event per notch: many apps and games count events, not the delta.
+            step = 120 if delta > 0 else -120
+            for i in range(int(amount)):
+                if i:
+                    time.sleep(0.02)
+                w.mouse_wheel(dy=step if vertical else 0, dx=0 if vertical else step)
             return {'mode': mode, 'screen_point': list(w.cursor_pos())}
 
     def cursor_position(self, window=None) -> dict:
@@ -626,6 +635,13 @@ def _glide(s0, s1, duration: float):
     for px, py in _path(s0, s1, duration):
         w.mouse_move(round(px), round(py))
         time.sleep(_STEP)
+
+
+def _move_and_hover(x: int, y: int):
+    """Move the real cursor to (x, y) and give the app a moment to see the hover before a press or wheel."""
+    if w.cursor_pos() != (x, y):
+        w.mouse_move(x, y)
+        time.sleep(0.03)
 
 
 def _hover(x: int, y: int):

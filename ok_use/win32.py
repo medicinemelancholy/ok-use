@@ -355,12 +355,22 @@ def focus_window(hwnd) -> bool:
         user32.ShowWindow(hwnd, 9)  # SW_RESTORE
     if foreground_window() == hwnd:
         return True
+    # Synthetic input makes this process the last input source, which unlocks SetForegroundWindow.
+    # Try a zero-distance mouse move first: it has no side effects. An Alt tap is the stronger, older
+    # trick but opens the menu bar or keytips of the app in front, so it is only the fallback.
+    unlocks = ([_mouse_input(MOUSEEVENTF['move'], 0, 0)], [_key_input(0x12, False), _key_input(0x12, True)])
+    for unlock in unlocks:
+        _send_inputs(unlock)
+        if _set_foreground(hwnd):
+            return True
+    return False
+
+
+def _set_foreground(hwnd) -> bool:
     fg = foreground_window()
     me = kernel32.GetCurrentThreadId()
     fg_tid = window_pid(fg)[1] if fg else 0
     target_tid = window_pid(hwnd)[1]
-    # A synthetic Alt press makes this process the last input source, which unlocks SetForegroundWindow.
-    _send_inputs([_key_input(0x12, False), _key_input(0x12, True)])
     attached = []
     for tid in {fg_tid, target_tid} - {0, me}:
         if user32.AttachThreadInput(me, tid, True):
@@ -595,15 +605,27 @@ def mouse_wheel(dy: int = 0, dx: int = 0):
     _send_inputs(inputs)
 
 
+KEY_HOLD = 0.05  # minimum time a key or button stays down: apps that poll input each frame (games) miss less
+CHORD_GAP = 0.02  # between the keys of a chord, so modifiers are down before the key
+
+
 def key_events(vks_down: list[int], repeat: int = 1, hold: float = 0.0):
     """Press the keys in order and release them in reverse (a chord like ctrl+shift+s)."""
+    hold = max(hold, KEY_HOLD)
     for i in range(repeat):
-        _send_inputs([_key_input(vk, False) for vk in vks_down])
-        if hold:
+        try:
+            for j, vk in enumerate(vks_down):
+                if j:
+                    time.sleep(CHORD_GAP)
+                _send_inputs([_key_input(vk, False)])
             time.sleep(hold)
-        _send_inputs([_key_input(vk, True) for vk in reversed(vks_down)])
+        finally:
+            for j, vk in enumerate(reversed(vks_down)):
+                if j:
+                    time.sleep(CHORD_GAP)
+                _send_inputs([_key_input(vk, True)])
         if i + 1 < repeat:
-            time.sleep(0.01)
+            time.sleep(KEY_HOLD)
 
 
 def type_unicode(text: str):

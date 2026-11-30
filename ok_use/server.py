@@ -139,7 +139,9 @@ def build_server(desktop=None):
     def click(x: float | None = None, y: float | None = None, button: str = 'left', clicks: int = 1,
               window: Window = None, mode: str = 'auto', modifiers: str | None = None) -> dict:
         """Click at (x, y) in the target's frame (screen mode: current cursor position when omitted).
-        button: left | right | middle. clicks: 2 = double click. modifiers e.g. "ctrl" or "shift+ctrl"."""
+        button: left | right | middle. clicks: 2 = double click. modifiers e.g. "ctrl" or "shift+ctrl".
+        With real input the cursor hovers briefly before the press and the button stays down 0.05 s,
+        so apps that poll the mouse each frame (games) see the click."""
         return desk.click(x, y, button, clicks, window, mode, modifiers)
 
     @tool()
@@ -180,7 +182,8 @@ def build_server(desktop=None):
     @tool()
     def scroll(x: float | None = None, y: float | None = None, direction: str = 'down', amount: int = 3,
                window: Window = None, mode: str = 'auto') -> dict:
-        """Scroll the wheel at (x, y): direction up | down | left | right, amount in notches."""
+        """Scroll the wheel at (x, y): direction up | down | left | right, amount in notches (one wheel
+        event per notch)."""
         return desk.scroll(x, y, direction, amount, window, mode)
 
     # -- keyboard ----------------------------------------------------------------------
@@ -193,7 +196,9 @@ def build_server(desktop=None):
     def key(keys: str, repeat: int = 1, hold: float = 0.0, window: Window = None, mode: str = 'auto',
             control: int | None = None) -> dict:
         """Press a key or chord: "enter", "ctrl+s", "alt+f4", "win+r", "shift+tab", "f5", "a".
-        repeat presses it again; hold keeps it down for that many seconds."""
+        repeat presses it again; hold keeps it down for that many seconds. With real input (foreground)
+        each press lasts at least 0.05 s and chord keys go down 20 ms apart, so apps that poll the
+        keyboard each frame (games) see it."""
         return desk.key(keys, repeat, hold, window, mode, control)
 
     @tool()
