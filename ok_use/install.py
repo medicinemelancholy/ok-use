@@ -202,7 +202,7 @@ def setup(port: int, idle_timeout: int, admin: bool, at_logon: bool, agents: lis
           deny_builtin: bool) -> int:
     if _ephemeral():
         _say(f'WARNING: running from a temporary environment ({sys.executable}). The agent config and the task '
-             'would point at it. Install first with:  uv tool install git+https://github.com/ok-oldking/ok-use')
+             'would point at it. Install first with:  uv tool install ok-use')
     ok = True
     if admin:
         _say('Registering the elevated task: approve the UAC prompt (one time)...')

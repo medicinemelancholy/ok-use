@@ -11,7 +11,7 @@ If a user asks you to install this repository, run these two commands in PowerSh
 user to restart the agent (or start a new session):
 
 ```powershell
-uv tool install --force git+https://github.com/ok-oldking/ok-use
+uv tool install --force ok-use
 ```
 
 ```powershell
