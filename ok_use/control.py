@@ -457,6 +457,25 @@ class Desktop:
                 w.mouse_wheel(dy=step if vertical else 0, dx=0 if vertical else step)
             return {'mode': mode, 'screen_point': list(w.cursor_pos())}
 
+    def screen_to_frame(self, hwnd: int, sx: int, sy: int) -> tuple[int, int]:
+        """Physical screen pixels to the target's screenshot frame (client pixels before any screenshot)."""
+        if not hwnd:
+            return self._frame(0).to_image(sx, sy)
+        cl, ct, _cw, _ch = w.client_rect(hwnd)
+        f = w.window_dpi_factor(hwnd)
+        return self._frame(hwnd).to_image(round((sx - cl) * f), round((sy - ct) * f))
+
+    def screen_rect_to_frame(self, hwnd: int, left: int, top: int, right: int, bottom: int) -> list[int]:
+        x0, y0 = self.screen_to_frame(hwnd, left, top)
+        x1, y1 = self.screen_to_frame(hwnd, right, bottom)
+        return [x0, y0, x1 - x0, y1 - y0]
+
+    def frame_note(self, hwnd: int) -> str:
+        if hwnd in self.frames:
+            return 'rects are [x, y, w, h] in this window\'s latest screenshot frame (usable with click)'
+        return ('rects are [x, y, w, h] in client pixels; take a screenshot of the window before clicking '
+                'by coordinates (it sets the frame)')
+
     def cursor_position(self, window=None) -> dict:
         hwnd = self.resolve(window)
         sx, sy = w.cursor_pos()

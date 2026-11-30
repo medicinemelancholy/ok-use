@@ -116,13 +116,16 @@ def playwright_env() -> dict:
             'install_chromium': f'"{python}" -m playwright install chromium',
         },
         'how_to': [
-            'Preferred browser automation: write a Playwright for Python script and run it with `python` above '
-            'from your shell (no MCP calls).',
+            'For web tasks that do not need the user\'s own browser: write a Playwright for Python script and run '
+            'it with `python` above from your shell (no MCP calls).',
             'Use `with ok_use.browser.session(name=...) as s:` to connect over CDP to a persistent browser. '
             'It is started on first use and kept running, so tabs, cookies and logins persist between scripts. '
             's.browser, s.context and s.page are ordinary Playwright objects; s.find_page(text) picks a tab by URL '
             'or title (tab order is not stable between scripts) and s.new_page(url) opens one.',
-            'To attach to a browser the user opened with --remote-debugging-port=N, use '
+            'The user\'s own browser (their tabs, logins): do not attach Playwright to it. That needs it restarted '
+            'with a remote-debugging port and the user approving the connection every time. Use the MCP tools on '
+            'its window instead: element_text (page text), find_elements, element_action, or screenshot + click. '
+            'Only if the user already runs a browser with --remote-debugging-port=N and asks for it: '
             'session(cdp_url="http://127.0.0.1:N").',
             'Do not call browser.close() in scripts; it would close a browser that other scripts reuse. '
             'Stop a session with `ok-use browser stop`.',

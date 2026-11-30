@@ -1,0 +1,432 @@
+"""Windows UI Automation: read and operate an app's accessibility tree.
+
+The cheap path for apps that expose one (Win32, WinForms, WPF, WinUI/UWP, Explorer, Office, Qt 6, Chromium
+and Electron apps, browsers): a filtered list of elements costs tens of tokens where a screenshot costs
+1,500-2,500, works on covered windows, and actions need no coordinates. Games and custom-drawn apps expose
+no tree; they need screenshots.
+
+Reading is fully in the background. Actions (invoke, toggle, set_value, ...) never move the mouse or
+press keys, but Windows brings the target window to the front while it runs them; `act` puts the
+previous foreground window back afterwards.
+
+All COM calls run on one dedicated thread (MCP tools run on varying worker threads). A call that does not
+return in time (a button that opened a modal dialog blocks some providers) abandons that thread and starts
+a new one, so later calls still work.
+"""
+from __future__ import annotations
+
+import concurrent.futures
+import itertools
+import queue
+import sys
+import threading
+import time
+from collections import OrderedDict
+
+from . import win32 as w
+
+# Control types (UIA_*ControlTypeId) by the names agents pass as `role`.
+ROLES = {
+    'button': 50000, 'calendar': 50001, 'checkbox': 50002, 'combobox': 50003, 'edit': 50004,
+    'hyperlink': 50005, 'link': 50005, 'image': 50006, 'listitem': 50007, 'list': 50008, 'menu': 50009,
+    'menubar': 50010, 'menuitem': 50011, 'progressbar': 50012, 'radiobutton': 50013, 'scrollbar': 50014,
+    'slider': 50015, 'spinner': 50016, 'statusbar': 50017, 'tab': 50018, 'tabitem': 50019, 'text': 50020,
+    'toolbar': 50021, 'tooltip': 50022, 'tree': 50023, 'treeitem': 50024, 'custom': 50025, 'group': 50026,
+    'thumb': 50027, 'datagrid': 50028, 'dataitem': 50029, 'document': 50030, 'splitbutton': 50031,
+    'window': 50032, 'pane': 50033, 'header': 50034, 'headeritem': 50035, 'table': 50036, 'titlebar': 50037,
+    'separator': 50038, 'semanticzoom': 50039, 'appbar': 50040,
+}
+ROLE_NAMES = {v: k for k, v in ROLES.items() if k != 'link'}
+INTERACTIVE = {50000, 50002, 50003, 50004, 50005, 50007, 50011, 50013, 50015, 50016, 50019, 50024, 50029,
+               50031, 50030}
+
+# Property ids
+P_RECT, P_CONTROLTYPE, P_NAME, P_ENABLED, P_AUTOMATIONID, P_OFFSCREEN = 30001, 30003, 30005, 30010, 30011, 30022
+P_FRAMEWORK, P_VALUE, P_VALUE_READONLY, P_EXPAND, P_SELECTED, P_TOGGLE = 30024, 30045, 30046, 30070, 30079, 30086
+P_RANGE_VALUE = 30047
+# Is<Pattern>Available: state properties return defaults (toggle "indeterminate") on elements without the pattern
+P_HAS_EXPAND, P_HAS_RANGE, P_HAS_SELITEM, P_HAS_TOGGLE, P_HAS_VALUE = 30028, 30033, 30036, 30041, 30043
+CACHED = (P_RECT, P_CONTROLTYPE, P_NAME, P_ENABLED, P_AUTOMATIONID, P_VALUE, P_RANGE_VALUE, P_EXPAND, P_SELECTED,
+          P_TOGGLE, P_HAS_EXPAND, P_HAS_RANGE, P_HAS_SELITEM, P_HAS_TOGGLE, P_HAS_VALUE)
+# Pattern ids
+PAT_INVOKE, PAT_VALUE, PAT_RANGE, PAT_EXPAND, PAT_SELITEM = 10000, 10002, 10003, 10005, 10010
+PAT_TEXT, PAT_TOGGLE, PAT_SCROLLITEM, PAT_LEGACY = 10014, 10015, 10017, 10018
+SCOPE_DESCENDANTS = 4
+CALL_TIMEOUT = 15.0
+ACTION_TIMEOUT = 6.0
+CACHE_MAX = 3000
+
+ACTIONS = ('invoke', 'toggle', 'select', 'expand', 'collapse', 'set_value', 'scroll_into_view', 'focus')
+
+
+class UiaError(RuntimeError):
+    pass
+
+
+class _Worker:
+    """One MTA thread that owns the COM calls."""
+
+    def __init__(self):
+        self.jobs: queue.Queue = queue.Queue()
+        self.retired = False
+        ready: concurrent.futures.Future = concurrent.futures.Future()
+        threading.Thread(target=self._run, args=(ready,), daemon=True, name='ok-use-uia').start()
+        self.mod, self.auto = ready.result(30)
+
+    def _run(self, ready):
+        try:
+            import ctypes
+            ctypes.windll.ole32.CoInitializeEx(None, 0)  # COINIT_MULTITHREADED
+            if 'comtypes' not in sys.modules:
+                sys.coinit_flags = 0  # comtypes initializes COM on import: keep this thread MTA
+            import comtypes.client
+            mod = comtypes.client.GetModule('UIAutomationCore.dll')
+            auto = comtypes.client.CreateObject(mod.CUIAutomation, interface=mod.IUIAutomation)
+            ready.set_result((mod, auto))
+        except BaseException as e:  # noqa: BLE001
+            ready.set_exception(e)
+            return
+        while not self.retired:
+            fn, fut = self.jobs.get()
+            if fut.set_running_or_notify_cancel():
+                try:
+                    fut.set_result(fn())
+                except BaseException as e:  # noqa: BLE001
+                    fut.set_exception(e)
+
+    def call(self, fn, timeout: float):
+        fut: concurrent.futures.Future = concurrent.futures.Future()
+        self.jobs.put((fn, fut))
+        return fut.result(timeout)
+
+
+class Uia:
+    def __init__(self, desktop):
+        self.desk = desktop
+        self.lock = threading.Lock()
+        self.worker: _Worker | None = None
+        self.cache: OrderedDict[str, tuple] = OrderedDict()  # id -> (element, top-level hwnd)
+        self.ids = itertools.count(1)
+
+    # -- plumbing ---------------------------------------------------------------------
+    def _call(self, fn, timeout: float = CALL_TIMEOUT):
+        with self.lock:
+            if self.worker is None:
+                self.worker = _Worker()
+            worker = self.worker
+        try:
+            return worker.call(lambda: fn(worker.mod, worker.auto), timeout)
+        except concurrent.futures.TimeoutError:
+            with self.lock:
+                worker.retired = True
+                if self.worker is worker:
+                    self.worker = None
+            raise TimeoutError(f'UI Automation did not return within {timeout:.0f}s: the app is busy or showed a '
+                               'modal dialog. Take a screenshot to see its state.') from None
+
+    def _remember(self, el, hwnd: int) -> str:
+        eid = f'e{next(self.ids)}'
+        self.cache[eid] = (el, hwnd)
+        while len(self.cache) > CACHE_MAX:
+            self.cache.popitem(last=False)
+        return eid
+
+    def _element(self, eid: str):
+        try:
+            return self.cache[eid]
+        except KeyError:
+            raise UiaError(f'unknown element {eid!r}: ids come from find_elements and expire; '
+                           'call find_elements again') from None
+
+    @staticmethod
+    def _value(v):
+        return v if isinstance(v, (str, int, float, bool)) else None  # "not supported" comes back as an object
+
+    def _line(self, eid: str, el, hwnd: int, cached: bool = True) -> str:
+        g = (lambda p: self._value(el.GetCachedPropertyValue(p))) if cached else \
+            (lambda p: self._value(el.GetCurrentPropertyValue(p)))
+        role = ROLE_NAMES.get(g(P_CONTROLTYPE) or 0, 'element')
+        name = (g(P_NAME) or '').strip().replace('\n', ' ')
+        parts = [eid, role]
+        if name:
+            parts.append('"' + (name if len(name) <= 80 else name[:77] + '...') + '"')
+        aid = g(P_AUTOMATIONID)
+        if aid and not name:
+            parts.append(f'id={aid}')
+        rect = el.CachedBoundingRectangle if cached else el.CurrentBoundingRectangle
+        if rect.right > rect.left and rect.bottom > rect.top:
+            parts.append('@' + str(self.desk.screen_rect_to_frame(hwnd, rect.left, rect.top, rect.right, rect.bottom)))
+        value = g(P_VALUE) if g(P_HAS_VALUE) else None
+        if value:
+            value = str(value).replace('\n', ' ')
+            parts.append('value="' + (value if len(value) <= 60 else value[:57] + '...') + '"')
+        elif g(P_HAS_RANGE) and g(P_RANGE_VALUE) is not None:
+            parts.append(f'value={g(P_RANGE_VALUE):g}')
+        toggle = g(P_TOGGLE) if g(P_HAS_TOGGLE) else None
+        if toggle in (0, 1, 2):
+            parts.append(('off', 'on', 'mixed')[toggle])
+        if g(P_HAS_SELITEM) and g(P_SELECTED):
+            parts.append('selected')
+        expand = g(P_EXPAND) if g(P_HAS_EXPAND) else None
+        if expand in (0, 1):  # 2 = partially expanded, 3 = leaf: not useful
+            parts.append(('collapsed', 'expanded')[expand])
+        if g(P_ENABLED) is False:
+            parts.append('disabled')
+        return ' '.join(parts)
+
+    # -- find ---------------------------------------------------------------------------
+    def find(self, window, name: str | None = None, role: str | None = None, automation_id: str | None = None,
+             interactive_only: bool = False, within: str | None = None, max_results: int = 40,
+             include_offscreen: bool = False) -> dict:
+        if within:
+            root_el, hwnd = self._element(within)
+        else:
+            hwnd = self.desk.resolve(window)
+            if not hwnd:
+                raise ValueError('find_elements needs a window (or `within` an element id)')
+            root_el = None
+        roles = []
+        for r in (role or '').replace(',', '|').split('|'):
+            r = r.strip().lower().replace(' ', '').replace('_', '')
+            if r:
+                if r not in ROLES:
+                    raise ValueError(f'unknown role {r!r}; use one of: {", ".join(sorted(ROLES))}')
+                roles.append(ROLES[r])
+        max_results = max(1, min(500, int(max_results)))
+
+        def run(mod, auto):
+            root = root_el or auto.ElementFromHandle(hwnd)
+            conds = []
+            types = roles or (sorted(INTERACTIVE) if interactive_only else [])
+            if types:
+                c = auto.CreatePropertyCondition(P_CONTROLTYPE, types[0])
+                for t in types[1:]:
+                    c = auto.CreateOrCondition(c, auto.CreatePropertyCondition(P_CONTROLTYPE, t))
+                conds.append(c)
+            if automation_id:
+                conds.append(auto.CreatePropertyCondition(P_AUTOMATIONID, automation_id))
+            substring_in_python = False
+            if name:
+                try:  # PropertyConditionFlags_IgnoreCase | MatchSubstring (Windows 10 1809+)
+                    conds.append(auto.CreatePropertyConditionEx(P_NAME, name, 3))
+                except Exception:  # noqa: BLE001
+                    substring_in_python = True
+            if not include_offscreen:
+                conds.append(auto.CreatePropertyCondition(P_OFFSCREEN, False))
+            cond = None
+            for c in conds:
+                cond = c if cond is None else auto.CreateAndCondition(cond, c)
+            if cond is None:
+                cond = auto.CreateTrueCondition()
+            req = auto.CreateCacheRequest()
+            for p in CACHED:
+                req.AddProperty(p)
+            found = root.FindAllBuildCache(SCOPE_DESCENDANTS, cond, req)
+            framework = self._value(root.CurrentFrameworkId) or ''
+            out, total = [], found.Length if found else 0
+            matched = 0
+            for i in range(total):
+                el = found.GetElement(i)
+                ctype = self._value(el.CachedControlType) or 0
+                ename = self._value(el.CachedName) or ''
+                if substring_in_python and name.lower() not in ename.lower():
+                    continue
+                if not (types or automation_id or name) and not ename.strip() and ctype not in INTERACTIVE:
+                    continue  # unnamed layout panes and groups: noise
+                matched += 1
+                if len(out) < max_results:
+                    out.append((el, ctype))
+            return framework, matched, out
+
+        framework, matched, found = self._call(run)
+        top = w.user32.GetAncestor(hwnd, 2) or hwnd
+        lines = [self._line(self._remember(el, top), el, top) for el, _ in found]
+        result = {'window': top, 'framework': framework, 'matched': matched, 'elements': lines}
+        if matched > len(lines):
+            result['truncated'] = f'showing {len(lines)} of {matched}; narrow with name/role or raise max_results'
+        result['coordinates'] = self.desk.frame_note(top)
+        if not lines and not (name or role or automation_id or within):
+            result['hint'] = ('This window exposes no accessibility elements (a game, a custom-drawn or '
+                              'GPU-rendered app): use screenshot with click/key/type_text.')
+        return result
+
+    # -- act ----------------------------------------------------------------------------
+    def act(self, element: str, action: str, value: str | float | None = None, restore_focus: bool = True) -> dict:
+        action = (action or '').lower().replace(' ', '_')
+        if action in ('click', 'press', 'activate'):
+            action = 'invoke'
+        if action not in ACTIONS:
+            raise ValueError(f'action must be one of {", ".join(ACTIONS)}')
+        el, hwnd = self._element(element)
+        before = w.foreground_window()
+
+        def run(mod, auto):
+            def pattern(pid, iface):
+                p = el.GetCurrentPattern(pid)
+                return p.QueryInterface(iface) if p else None
+
+            used = action
+            if action == 'invoke':
+                for pid, iface, how in ((PAT_INVOKE, mod.IUIAutomationInvokePattern, 'Invoke'),
+                                        (PAT_TOGGLE, mod.IUIAutomationTogglePattern, 'Toggle'),
+                                        (PAT_SELITEM, mod.IUIAutomationSelectionItemPattern, 'Select'),
+                                        (PAT_LEGACY, mod.IUIAutomationLegacyIAccessiblePattern, 'DoDefaultAction')):
+                    p = pattern(pid, iface)
+                    if p:
+                        getattr(p, how)()
+                        used = how
+                        break
+                else:
+                    p = pattern(PAT_EXPAND, mod.IUIAutomationExpandCollapsePattern)
+                    if not p:
+                        raise UiaError('this element cannot be invoked; click it instead (screenshot + click)')
+                    (p.Collapse if p.CurrentExpandCollapseState == 1 else p.Expand)()
+                    used = 'ExpandCollapse'
+            elif action == 'toggle':
+                self._need(pattern(PAT_TOGGLE, mod.IUIAutomationTogglePattern), 'toggled').Toggle()
+            elif action == 'select':
+                self._need(pattern(PAT_SELITEM, mod.IUIAutomationSelectionItemPattern), 'selected').Select()
+            elif action in ('expand', 'collapse'):
+                p = self._need(pattern(PAT_EXPAND, mod.IUIAutomationExpandCollapsePattern), 'expanded or collapsed')
+                (p.Expand if action == 'expand' else p.Collapse)()
+            elif action == 'set_value':
+                if value is None:
+                    raise ValueError('set_value needs `value`')
+                p = pattern(PAT_VALUE, mod.IUIAutomationValuePattern)
+                if p and not p.CurrentIsReadOnly:
+                    p.SetValue(str(value))
+                else:
+                    r = self._need(pattern(PAT_RANGE, mod.IUIAutomationRangeValuePattern), 'given a value')
+                    r.SetValue(float(value))
+            elif action == 'scroll_into_view':
+                self._need(pattern(PAT_SCROLLITEM, mod.IUIAutomationScrollItemPattern), 'scrolled into view') \
+                    .ScrollIntoView()
+            elif action == 'focus':
+                el.SetFocus()
+            return used
+
+        try:
+            used = self._call(run, ACTION_TIMEOUT)
+        except Exception as e:
+            if 'ELEMENTNOTAVAILABLE' in str(e).upper() or '-2147220991' in str(e):
+                raise UiaError(f'{element} is gone (the UI changed); call find_elements again') from e
+            raise
+        finally:
+            restored = self._restore(before, hwnd) if restore_focus and action != 'focus' else False
+        try:
+            state = self._call(lambda mod, auto: self._line(element, el, hwnd, cached=False))
+        except Exception:  # noqa: BLE001  (the element may be gone after a click that changed the UI)
+            state = None
+        out = {'ok': True, 'action': action, 'via': used, 'element': state}
+        if restored:
+            out['foreground_restored'] = True
+        return out
+
+    @staticmethod
+    def _need(p, what: str):
+        if not p:
+            raise UiaError(f'this element cannot be {what}; use click/key on a screenshot instead')
+        return p
+
+    @staticmethod
+    def _restore(before: int, target: int) -> bool:
+        """Windows brings the target forward during UIA actions: give the foreground back."""
+        if not before or before == target:
+            return False
+        time.sleep(0.15)
+        now = w.foreground_window()
+        if now == before:
+            return False
+        return w.focus_window(before)
+
+    # -- read ---------------------------------------------------------------------------
+    def text(self, element: str | None = None, window=None, max_chars: int = 4000) -> dict:
+        if element:
+            el, hwnd = self._element(element)
+        else:
+            hwnd = self.desk.resolve(window)
+            if not hwnd:
+                raise ValueError('element_text needs an element id or a window')
+            el = None
+        max_chars = max(100, min(100000, int(max_chars)))
+
+        def doc_text(e):
+            p = e.GetCurrentPattern(PAT_TEXT)
+            if p:
+                text = p.QueryInterface(worker_mod[0].IUIAutomationTextPattern).DocumentRange.GetText(max_chars)
+                if text and text.strip():
+                    return text
+            return None
+
+        worker_mod = [None]
+
+        def run(mod, auto):
+            worker_mod[0] = mod
+            target = el or auto.ElementFromHandle(hwnd)
+            text = doc_text(target)
+            if text:
+                return 'text', text
+            if el is None:  # a whole window: its document (the web page, the editor's text) first
+                docs = target.FindAll(SCOPE_DESCENDANTS, auto.CreateAndCondition(
+                    auto.CreatePropertyCondition(P_CONTROLTYPE, ROLES['document']),
+                    auto.CreatePropertyCondition(P_OFFSCREEN, False)))
+                for i in range(docs.Length if docs else 0):
+                    text = doc_text(docs.GetElement(i))
+                    if text:
+                        return 'document', text
+            value = self._value(target.GetCurrentPropertyValue(P_VALUE))
+            if value:
+                return 'value', value
+            # A container: the visible names of what is inside it, in tree order.
+            req = auto.CreateCacheRequest()
+            req.AddProperty(P_NAME)
+            req.AddProperty(P_CONTROLTYPE)
+            found = target.FindAllBuildCache(SCOPE_DESCENDANTS,
+                                             auto.CreatePropertyCondition(P_OFFSCREEN, False), req)
+            seen, parts, size = set(), [], 0
+            own = (self._value(target.CurrentName) or '').strip()
+            if own:
+                parts.append(own)
+                seen.add(own)
+            for i in range(found.Length if found else 0):
+                e = found.GetElement(i)
+                n = (self._value(e.CachedName) or '').strip()
+                if n and n not in seen:
+                    seen.add(n)
+                    parts.append(n)
+                    size += len(n) + 1
+                    if size > max_chars:
+                        break
+            return 'names', '\n'.join(parts)
+
+        kind, text = self._call(run)
+        # U+FFFC stands for embedded objects (images, widgets) in document text: noise for an agent.
+        text = '\n'.join(l.rstrip() for l in text.replace('￼', '').splitlines() if l.strip())
+        out = {'source': kind, 'text': text[:max_chars]}
+        if len(text) > max_chars:
+            out['truncated'] = True
+        return out
+
+    # -- inspect ------------------------------------------------------------------------
+    def tree_summary(self, hwnd: int) -> dict:
+        """Framework and how many named/interactive elements the window exposes (capped scan)."""
+        def run(mod, auto):
+            root = auto.ElementFromHandle(hwnd)
+            req = auto.CreateCacheRequest()
+            req.AddProperty(P_NAME)
+            req.AddProperty(P_CONTROLTYPE)
+            found = root.FindAllBuildCache(SCOPE_DESCENDANTS, auto.CreatePropertyCondition(P_OFFSCREEN, False), req)
+            total = found.Length if found else 0
+            named = interactive = 0
+            for i in range(total):
+                e = found.GetElement(i)
+                if (self._value(e.CachedName) or '').strip():
+                    named += 1
+                if (self._value(e.CachedControlType) or 0) in INTERACTIVE:
+                    interactive += 1
+            return {'framework': self._value(root.CurrentFrameworkId) or '', 'elements': total, 'named': named,
+                    'interactive': interactive}
+        try:
+            return self._call(run, 20)
+        except Exception as e:  # noqa: BLE001
+            return {'framework': '', 'elements': 0, 'named': 0, 'interactive': 0, 'error': str(e)}

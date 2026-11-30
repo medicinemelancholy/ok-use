@@ -32,21 +32,39 @@ NAME = 'ok-use'
 DEFAULT_PORT = 8791
 Window = str | int | None  # hwnd, title substring, "pid:N" or "process:name.exe"; None = the screen
 
-INSTRUCTIONS = """Computer use for Windows: see and control any application on this desktop.
-Workflow: screenshot -> act -> screenshot to check. Coordinates are pixels of the latest screenshot of the \
-same target (the screen, or one window), so take a screenshot of a target before acting on it.
-Targets: omit `window` to act on the screen with real mouse/keyboard input (moves the user's cursor). Pass \
-`window` (hwnd from list_windows, a title substring, "pid:1234" or "process:notepad.exe") to work inside that \
-window; screenshots then show only its client area, even when it is covered by other windows. \
-`mode` for window actions: "background" (default) posts messages to the window without focusing it or moving \
-the cursor; "foreground" focuses it and sends real input. Background input works for most classic Win32/WinForms/\
-WPF apps and many others but some apps (games, some Chromium/Electron widgets) ignore posted input: if an action \
-has no visible effect, retry with mode="foreground". Keyboard shortcuts with modifiers are most reliable in \
-foreground mode; for text boxes prefer type_text or set_text. \
-list_controls shows a window's child controls with their rects (screenshot frame) and handles for `control`. \
-Admin: get_status says whether the server is elevated. Windows whose `controllable` is false belong to elevated \
-processes and need an elevated server. run_command and launch run with the server's privileges. \
-Minimized windows cannot be captured; use window_action(action="show_noactivate"). Web pages: the preferred way is NOT these tools but a Playwright for Python script that you write and run yourself with this server's Python, connecting over CDP to a persistent browser session (`with ok_use.browser.session() as s:`) that stays open between scripts. Call playwright_env once for the interpreter path, running sessions and an example. Use the screen/window tools for native apps, and for browser UI Playwright cannot reach (permission prompts, file dialogs)."""
+INSTRUCTIONS = """Computer use for Windows: see and control any application on this desktop, \
+also while its window is covered or in the background.
+
+CHOOSE THE METHOD PER APP. Call inspect_window(window) once for each new app: it reports the kind of app and a \
+plan. In short:
+1. Desktop apps with an accessibility tree (most: Win32, WinForms, WPF, WinUI, Explorer, Office, Qt 6, \
+Electron): read with find_elements (filter by name and/or role) and element_text; act with element_action \
+(invoke, toggle, select, expand, set_value). Text costs tens of tokens where a screenshot costs ~1,500-2,500, \
+it works on covered windows, and actions need no coordinates. Take a screenshot only to check visuals or when \
+an element is missing or an action fails.
+2. Games and custom-drawn apps (no tree): screenshot -> click/key/type_text/drag/scroll -> screenshot. Use a \
+small max_size and zoom for detail to save tokens. Games often need mode="foreground".
+3. Web pages:
+ - In the user's own browser (their open tabs, logins): use that window with element_text (page text), \
+find_elements and element_action, or screenshot + click/type_text with mode="foreground". Do not attach \
+Playwright to it: that needs the browser restarted with remote debugging and the user approving it every time.
+ - Any other web task: Playwright scripts against ok-use's own persistent browser (call playwright_env once): \
+no prompts, full DOM control. Use the window tools only for what Playwright cannot reach (permission prompts, \
+native file dialogs).
+
+COORDINATES. Pixels of the latest screenshot of the same target (the screen, or one window), so take a \
+screenshot of a target before clicking by coordinates. find_elements rects use the same frame.
+TARGETS. Omit `window` to act on the screen with real input (moves the user's cursor). Pass `window` (hwnd from \
+list_windows, a title substring, "pid:1234" or "process:notepad.exe") to work inside that window; screenshots \
+then show only its client area, even when it is covered.
+MODE for click/key/type_text/scroll with a window: "background" (default) posts messages without focusing the \
+window or moving the cursor; "foreground" focuses it and sends real input. Background input works for most \
+classic Win32/WinForms/WPF apps but games and Chromium content often ignore it: if an action has no visible \
+effect, retry with mode="foreground". drag uses real input by default. Prefer element_action, set_text or \
+type_text over clicking into text boxes.
+ADMIN. get_status says whether the server is elevated; windows with controllable=false belong to elevated \
+processes. run_command and launch run with the server's privileges. Minimized windows cannot be captured: \
+window_action(action="show_noactivate") first."""
 
 
 def build_server(desktop=None):
@@ -114,9 +132,52 @@ def build_server(desktop=None):
 
     @tool()
     def list_controls(window: str | int, max_items: int = 300) -> dict:
-        """Child controls of a window (handle, class, text, rect in the window's screenshot frame).
-        Pass a handle as `control` to type_text / key / set_text to aim at it directly."""
+        """Classic Win32 child windows (handle, class, text, rect in the screenshot frame). Pass a handle as
+        `control` to type_text / key / set_text. For most apps find_elements sees far more (WinUI, WPF, Qt,
+        Chromium content has no child windows)."""
         return {'controls': desk.list_controls(window, max_items)}
+
+    # -- accessibility (UI Automation) --------------------------------------------------
+    from .uia import Uia
+    uia = Uia(desk)
+
+    @tool()
+    def inspect_window(window: str | int) -> dict:
+        """What kind of app a window is (accessible desktop app, sparse tree, game/custom-drawn, the user's
+        browser, ok-use's Playwright browser, Electron app, elevated) and the plan for it: which tools to use.
+        Call it once per new app before choosing between find_elements and screenshots."""
+        from .advisor import classify
+        return classify(desk, uia, window)
+
+    @tool()
+    def find_elements(window: Window = None, name: str | None = None, role: str | None = None,
+                      automation_id: str | None = None, interactive_only: bool = False, within: str | None = None,
+                      max_results: int = 40, include_offscreen: bool = False) -> dict:
+        """Find UI elements in a window's accessibility tree, as one compact line each:
+        `e12 button "Save" @[x, y, w, h] value="..." on|off selected expanded disabled`.
+        name: case-insensitive substring. role: button, edit, checkbox, combobox, listitem, menuitem, tabitem,
+        treeitem, hyperlink, text, document, radiobutton, slider, ... ("button|hyperlink" for several).
+        interactive_only: only controls you can act on. within: an element id to search inside it.
+        With no filters, lists the named and interactive elements. Ids work with element_action and
+        element_text until the UI changes. Works on covered windows; costs far fewer tokens than a screenshot."""
+        return uia.find(window, name, role, automation_id, interactive_only, within, max_results, include_offscreen)
+
+    @tool()
+    def element_action(element: str, action: str = 'invoke', value: str | None = None,
+                       restore_focus: bool = True) -> dict:
+        """Operate an element from find_elements without coordinates or the mouse.
+        action: invoke (press a button/link/menu item; falls back to toggle/select/default action), toggle,
+        select, expand, collapse, set_value (text fields, sliders: pass value), scroll_into_view, focus.
+        Windows brings the window to the front while the action runs; restore_focus puts the previous
+        foreground window back. Returns the element's new state. If it fails, screenshot + click instead."""
+        return uia.act(element, action, value, restore_focus)
+
+    @tool()
+    def element_text(element: str | None = None, window: Window = None, max_chars: int = 4000) -> dict:
+        """Read text without a screenshot: a document's or page's text (browsers, editors), a field's value,
+        or the visible names inside a container or whole window (dialog messages, lists, labels).
+        Pass an element id from find_elements, or a window to read all of it."""
+        return uia.text(element, window, max_chars)
 
     @tool()
     def list_monitors() -> dict:
@@ -281,8 +342,10 @@ def build_server(desktop=None):
 
     @tool()
     def playwright_env() -> dict:
-        """How to automate browsers with Playwright scripts (the preferred way for web pages): the Python
-        interpreter to run them with, installed browsers, running persistent sessions (CDP URLs) and an example."""
+        """Playwright scripts against ok-use's own persistent browser (the way for web tasks that do not need
+        the user's own tabs or logins): the Python interpreter, installed browsers, running sessions and an
+        example. Do not use it to attach to the user's own browser (restart + approval each time): work on that
+        window with element_text / find_elements / element_action instead."""
         from . import browser
         return browser.playwright_env()
 

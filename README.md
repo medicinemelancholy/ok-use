@@ -62,10 +62,39 @@ The HTTP token is generated once and kept in `%APPDATA%\ok-use\settings.json` (o
 set `OKUSE_TOKEN`). A running HTTP server writes its URL and token to `%APPDATA%\ok-use\server.json`.
 The server started by the task logs to `%APPDATA%\ok-use\server.log`.
 
+## Choosing a method
+
+The server's instructions tell the agent to call `inspect_window` once per new app. It reports what kind of
+app the window is and the tools to use for it:
+
+| Kind | Typical apps | Method |
+| --- | --- | --- |
+| `accessible_app` | Win32, WinForms, WPF, WinUI, Explorer, Office, Qt 6 | `find_elements` / `element_text` to read, `element_action` to act; screenshots only to check visuals |
+| `chromium_app` | Electron and other Chromium-based apps | the accessibility tools first; `mode="foreground"` for coordinate clicks and typing |
+| `sparse_tree` | apps exposing only a few elements | try `find_elements` once, otherwise screenshots |
+| `game` / `no_tree` | games, GPU-rendered or custom-drawn apps, Qt 5 without accessibility | screenshot → click/key/type_text/drag → screenshot; `mode="foreground"` when posted input is ignored |
+| `user_browser` | the user's own Edge/Chrome/Firefox with their tabs and logins | `element_text` (page text), `find_elements`, `element_action`, or screenshot + foreground clicks. Never attach Playwright to it |
+| `session_browser` | ok-use's own Playwright browser | Playwright scripts (`playwright_env`) |
+| `elevated` | an admin app while the server isn't elevated | run `ok-use setup` |
+
+Why the accessibility tools come first: a filtered `find_elements` result costs tens of tokens and a
+whole window's tree a few hundred, where a screenshot costs about 1,500-2,500. They also work while the
+window is covered, and `element_action` needs no coordinates. Reading is fully in the background.
+Windows brings a window to the front while `element_action` runs, so ok-use puts the previous
+foreground window back afterwards (`restore_focus`, on by default). The cursor and keyboard are never
+used.
+
+Web tasks that don't need the user's own browser go to ok-use's Playwright browser (see
+[Browser automation](#browser-automation-playwright)). Attaching Playwright to the user's running browser
+is the last resort: it needs the browser restarted with a remote-debugging port, and the user has to
+approve the connection each time.
+
 ## Tools
 
 | Group | Tools |
 | --- | --- |
+| Choose | `inspect_window` (the kind of app and the plan for it) |
+| Accessibility | `find_elements`, `element_action` (invoke, toggle, select, expand, collapse, set_value, scroll_into_view, focus), `element_text` |
 | Observe | `screenshot`, `zoom`, `list_windows`, `list_controls`, `list_monitors`, `cursor_position`, `get_status` |
 | Mouse | `click`, `double_click`, `mouse_move`, `mouse_down`, `mouse_up`, `drag`, `scroll` |
 | Keyboard | `type_text`, `key`, `set_text` |
@@ -93,8 +122,9 @@ its screenshot coordinate frames. UAC prompts on the secure desktop can't be aut
 
 ## Browser automation (Playwright)
 
-For web pages, the preferred way is a **Playwright for Python script** that the agent writes and runs
-itself with ok-use's Python, not the screen tools and not a browser MCP. Playwright is installed with
+For web tasks that don't need the user's own browser, the preferred way is a **Playwright for Python
+script** that the agent writes and runs itself with ok-use's Python, not the screen tools and not a
+browser MCP. (For the user's own browser, see [Choosing a method](#choosing-a-method).) Playwright is installed with
 ok-use. Scripts don't launch a fresh browser each time: they connect over CDP to a **persistent browser
 session** that stays open between scripts, so tabs, page state, cookies and logins carry over.
 
@@ -120,8 +150,10 @@ with session() as s:                  # reuses the running "default" browser, or
 - **Sessions:** each `--name` has its own profile in `%LOCALAPPDATA%\ok-use\browsers\<name>` and its
   own debugging port on 127.0.0.1. `channel="auto"` uses installed Edge, else Chrome, else Playwright's
   bundled Chromium (`python -m playwright install chromium`).
-- **An already-open browser:** `session(cdp_url="http://127.0.0.1:9222")` attaches to any Chromium
-  browser started with `--remote-debugging-port`. Chrome and Edge refuse a debugging port on the user's
+- **An already-open browser (last resort):** `session(cdp_url="http://127.0.0.1:9222")` attaches to any
+  Chromium browser started with `--remote-debugging-port`. For the user's everyday browser, that means
+  restarting it and the user approving the connection each time, so agents should use the accessibility
+  tools on that window instead. Chrome and Edge refuse a debugging port on the user's
   default profile, so use a session (or a dedicated `--user-data-dir`) for logins you want to keep.
 - **Don't call `browser.close()`** in a script: it would close the shared browser. Use `browser stop`.
 - **Privileges:** a session browser runs with the privileges of whatever started it. Start it from the
@@ -140,4 +172,6 @@ with session() as s:                  # reuses the running "default" browser, or
 | `ok_use/task.py` | the on-demand scheduled task that runs the server elevated |
 | `ok_use/install.py` | `setup` / `uninstall` / `status`: the task and the Claude Code / Codex config |
 | `ok_use/http.py` | Bearer-token middleware and loopback socket binding |
+| `ok_use/uia.py` | UI Automation: `find_elements`, `element_action`, `element_text` on a dedicated COM thread |
+| `ok_use/advisor.py` | `inspect_window`: classifies a window and returns the plan for it |
 | `ok_use/browser.py` | Playwright sessions: persistent CDP browsers, `session()`, `ok-use browser` CLI |
