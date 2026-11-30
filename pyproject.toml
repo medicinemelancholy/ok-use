@@ -5,6 +5,17 @@ description = "Computer-use style MCP server for the Windows desktop: background
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["mcp>=2.3", "uvicorn", "starlette", "psutil", "pillow>=10", "pywin32", "playwright>=1.50", "comtypes>=1.4"]
+keywords = ["mcp", "computer-use", "windows", "automation", "ui-automation", "agent"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: Microsoft :: Windows",
+    "Topic :: Desktop Environment",
+    "Topic :: Software Development :: Testing",
+]
+
+[project.urls]
+Homepage = "https://github.com/ok-oldking/ok-use"
+Repository = "https://github.com/ok-oldking/ok-use"
 
 [project.scripts]
 ok-use = "ok_use.server:main"
