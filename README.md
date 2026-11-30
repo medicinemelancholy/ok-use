@@ -79,10 +79,11 @@ app the window is and the tools to use for it:
 
 Why the accessibility tools come first: a filtered `find_elements` result costs tens of tokens and a
 whole window's tree a few hundred, where a screenshot costs about 1,500-2,500. They also work while the
-window is covered, and `element_action` needs no coordinates. Reading is fully in the background.
-Windows brings a window to the front while `element_action` runs, so ok-use puts the previous
-foreground window back afterwards (`restore_focus`, on by default). The cursor and keyboard are never
-used.
+window is covered, and `element_action` needs no coordinates. Both reading and actions run in the
+background: the user's foreground window is never taken. Classic Win32 controls are driven with window
+messages and everything else (Chromium pages and browsers included) through MSAA. UI Automation's own
+action methods would activate the target window, so `element_action` refuses when no background path
+exists, unless `allow_focus_change=True` (then ok-use puts the user's window back right after).
 
 Web tasks that don't need the user's own browser go to ok-use's Playwright browser (see
 [Browser automation](#browser-automation-playwright)). Attaching Playwright to the user's running browser

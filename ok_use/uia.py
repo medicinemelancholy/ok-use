@@ -5,9 +5,10 @@ and Electron apps, browsers): a filtered list of elements costs tens of tokens w
 1,500-2,500, works on covered windows, and actions need no coordinates. Games and custom-drawn apps expose
 no tree; they need screenshots.
 
-Reading is fully in the background. Actions (invoke, toggle, set_value, ...) never move the mouse or
-press keys, but Windows brings the target window to the front while it runs them; `act` puts the
-previous foreground window back afterwards.
+Reading is fully in the background, and so are actions: UI Automation's own action methods make Windows
+activate the target window, so `act` uses paths that never touch the foreground (window messages for
+classic Win32 controls, MSAA for everything else that exposes it, which includes Chromium pages) and uses
+UI Automation patterns only when the caller allows a focus change.
 
 All COM calls run on one dedicated thread (MCP tools run on varying worker threads). A call that does not
 return in time (a button that opened a modal dialog blocks some providers) abandons that thread and starts
@@ -251,68 +252,47 @@ class Uia:
         return result
 
     # -- act ----------------------------------------------------------------------------
-    def act(self, element: str, action: str, value: str | float | None = None, restore_focus: bool = True) -> dict:
+    def act(self, element: str, action: str, value: str | float | None = None,
+            allow_focus_change: bool = False) -> dict:
+        """Operate an element without taking the foreground from the user.
+
+        UI Automation's own action methods (Invoke, SetValue, ...) make Windows activate the target window,
+        so they are only a fallback, used when allow_focus_change is True. The background paths:
+        1. classic Win32 controls: window messages (BM_CLICK, WM_SETTEXT);
+        2. anything with an MSAA object (Chromium pages, browsers, most frameworks): IAccessible
+           accDoDefaultAction / put_accValue on the element, found by position and name.
+        """
         action = (action or '').lower().replace(' ', '_')
         if action in ('click', 'press', 'activate'):
             action = 'invoke'
         if action not in ACTIONS:
             raise ValueError(f'action must be one of {", ".join(ACTIONS)}')
+        if action == 'set_value' and value is None:
+            raise ValueError('set_value needs `value`')
         el, hwnd = self._element(element)
         before = w.foreground_window()
-
-        def run(mod, auto):
-            def pattern(pid, iface):
-                p = el.GetCurrentPattern(pid)
-                return p.QueryInterface(iface) if p else None
-
-            used = action
-            if action == 'invoke':
-                for pid, iface, how in ((PAT_INVOKE, mod.IUIAutomationInvokePattern, 'Invoke'),
-                                        (PAT_TOGGLE, mod.IUIAutomationTogglePattern, 'Toggle'),
-                                        (PAT_SELITEM, mod.IUIAutomationSelectionItemPattern, 'Select'),
-                                        (PAT_LEGACY, mod.IUIAutomationLegacyIAccessiblePattern, 'DoDefaultAction')):
-                    p = pattern(pid, iface)
-                    if p:
-                        getattr(p, how)()
-                        used = how
-                        break
-                else:
-                    p = pattern(PAT_EXPAND, mod.IUIAutomationExpandCollapsePattern)
-                    if not p:
-                        raise UiaError('this element cannot be invoked; click it instead (screenshot + click)')
-                    (p.Collapse if p.CurrentExpandCollapseState == 1 else p.Expand)()
-                    used = 'ExpandCollapse'
-            elif action == 'toggle':
-                self._need(pattern(PAT_TOGGLE, mod.IUIAutomationTogglePattern), 'toggled').Toggle()
-            elif action == 'select':
-                self._need(pattern(PAT_SELITEM, mod.IUIAutomationSelectionItemPattern), 'selected').Select()
-            elif action in ('expand', 'collapse'):
-                p = self._need(pattern(PAT_EXPAND, mod.IUIAutomationExpandCollapsePattern), 'expanded or collapsed')
-                (p.Expand if action == 'expand' else p.Collapse)()
-            elif action == 'set_value':
-                if value is None:
-                    raise ValueError('set_value needs `value`')
-                p = pattern(PAT_VALUE, mod.IUIAutomationValuePattern)
-                if p and not p.CurrentIsReadOnly:
-                    p.SetValue(str(value))
-                else:
-                    r = self._need(pattern(PAT_RANGE, mod.IUIAutomationRangeValuePattern), 'given a value')
-                    r.SetValue(float(value))
-            elif action == 'scroll_into_view':
-                self._need(pattern(PAT_SCROLLITEM, mod.IUIAutomationScrollItemPattern), 'scrolled into view') \
-                    .ScrollIntoView()
-            elif action == 'focus':
-                el.SetFocus()
-            return used
-
-        try:
-            used = self._call(run, ACTION_TIMEOUT)
-        except Exception as e:
-            if 'ELEMENTNOTAVAILABLE' in str(e).upper() or '-2147220991' in str(e):
-                raise UiaError(f'{element} is gone (the UI changed); call find_elements again') from e
-            raise
-        finally:
-            restored = self._restore(before, hwnd) if restore_focus and action != 'focus' else False
+        used = None
+        if action != 'focus':
+            used = self._call(lambda mod, auto: self._background(mod, el, hwnd, action, value), ACTION_TIMEOUT)
+        if used is None:
+            if not allow_focus_change:
+                why = ('focus always brings the window to the front' if action == 'focus' else
+                       'no background path for this element (it is neither a classic Win32 control nor exposed '
+                       'through MSAA)')
+                raise UiaError(f'{action} on {element} would bring its window to the front: {why}. Options: '
+                               'element_action(..., allow_focus_change=True) (the previous window is put back '
+                               'right after), or click/type_text with mode="background" at its rect.')
+            try:
+                used = self._call(lambda mod, auto: self._uia_pattern(mod, el, action, value), ACTION_TIMEOUT)
+            except Exception as e:
+                if 'ELEMENTNOTAVAILABLE' in str(e).upper() or '-2147220991' in str(e):
+                    raise UiaError(f'{element} is gone (the UI changed); call find_elements again') from e
+                raise
+            finally:
+                restored = self._restore(before, hwnd) if action != 'focus' else False
+        else:
+            restored = False
+        time.sleep(0.15)  # posted and MSAA actions are asynchronous: let the app update before reading back
         try:
             state = self._call(lambda mod, auto: self._line(element, el, hwnd, cached=False))
         except Exception:  # noqa: BLE001  (the element may be gone after a click that changed the UI)
@@ -320,7 +300,155 @@ class Uia:
         out = {'ok': True, 'action': action, 'via': used, 'element': state}
         if restored:
             out['foreground_restored'] = True
+        if w.foreground_window() != before and not restored and action != 'focus':
+            out['note'] = 'the foreground window changed during the action'
         return out
+
+    # Win32 control classes driven with messages (no activation)
+    _BUTTON_CLASSES = ('button',)
+    _EDIT_CLASSES = ('edit', 'richedit20w', 'richedit50w', 'richedit20a')
+
+    def _background(self, mod, el, top: int, action: str, value):
+        """Try the paths that never activate the window; return how it was done, or None."""
+        own = self._value(el.CurrentNativeWindowHandle) or 0
+        if own:
+            cls = w.class_name(own).lower()
+            if cls in self._BUTTON_CLASSES and action in ('invoke', 'toggle', 'select'):
+                w.post(own, 0x00F5)  # BM_CLICK: buttons, check boxes, radio buttons
+                return 'BM_CLICK'
+            if cls in self._EDIT_CLASSES and action == 'set_value':
+                import ctypes
+                buf = ctypes.create_unicode_buffer(str(value))
+                w.send(own, w.WM_SETTEXT, 0, ctypes.addressof(buf))
+                return 'WM_SETTEXT'
+        if action not in ('invoke', 'toggle', 'select', 'expand', 'collapse', 'set_value'):
+            return None
+        found = self._msaa_object(el, top)
+        if not found:
+            return None
+        acc, child = found
+        if action == 'set_value':
+            acc._IAccessible__com__set_accValue(child, str(value))
+            return 'MSAA put_accValue'
+        if action == 'select':
+            acc.accSelect(0x2 | 0x1, child)  # SELFLAG_TAKESELECTION | TAKEFOCUS (focus inside the page)
+            return 'MSAA accSelect'
+        acc.accDoDefaultAction(child)
+        return 'MSAA accDoDefaultAction'
+
+    def _msaa_object(self, el, top: int):
+        """The element's MSAA object, found from the window under it by matching position and name."""
+        import ctypes
+
+        import comtypes.client
+        from comtypes.automation import VARIANT
+        rect = el.CurrentBoundingRectangle
+        if rect.right <= rect.left or rect.bottom <= rect.top:
+            return None
+        target = (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
+        name = self._value(el.CurrentName) or ''
+        cx, cy = (rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2
+        IAcc = comtypes.client.GetModule('oleacc.dll').IAccessible
+        hwnds = []
+        cl, ct, _cw, _ch = w.client_rect(top)
+        f = w.window_dpi_factor(top)
+        child_hwnd, _x, _y = w.deepest_child(top, round((cx - cl) * f), round((cy - ct) * f))
+        for h in (child_hwnd, top):
+            if h and h not in hwnds:
+                hwnds.append(h)
+
+        def close(loc):
+            return all(abs(a - b) <= 2 for a, b in zip(loc, target))
+
+        for h in hwnds:
+            root = ctypes.POINTER(IAcc)()
+            try:
+                ctypes.oledll.oleacc.AccessibleObjectFromWindow(h, 0xFFFFFFFC, ctypes.byref(IAcc._iid_),
+                                                                ctypes.byref(root))  # OBJID_CLIENT
+            except OSError:
+                continue
+            queue, seen = [root], 0
+            while queue and seen < 4000:
+                node = queue.pop(0)
+                seen += 1
+                try:
+                    n = node.accChildCount
+                except Exception:  # noqa: BLE001
+                    continue
+                if not n:
+                    continue
+                arr = (VARIANT * n)()
+                got = ctypes.c_long()
+                try:
+                    ctypes.oledll.oleacc.AccessibleChildren(node, 0, n, arr, ctypes.byref(got))
+                except OSError:
+                    continue
+                for i in range(got.value):
+                    v = arr[i].value
+                    if v is None:
+                        continue
+                    if isinstance(v, int):  # a simple child: addressed through its parent
+                        obj, cid = node, v
+                    else:
+                        try:
+                            obj, cid = v.QueryInterface(IAcc), 0
+                        except Exception:  # noqa: BLE001
+                            continue
+                    try:
+                        loc = obj.accLocation(cid)
+                    except Exception:  # noqa: BLE001
+                        loc = None
+                    if loc and close(loc):
+                        try:
+                            aname = obj.accName(cid) or ''
+                        except Exception:  # noqa: BLE001
+                            aname = ''
+                        if not name or aname == name:
+                            return obj, cid
+                    contains = loc and loc[0] <= cx < loc[0] + loc[2] and loc[1] <= cy < loc[1] + loc[3]
+                    if cid == 0 and (contains or not loc or not loc[2]):  # only descend toward the element
+                        queue.append(obj)
+        return None
+
+    def _uia_pattern(self, mod, el, action: str, value):
+        def pattern(pid, iface):
+            p = el.GetCurrentPattern(pid)
+            return p.QueryInterface(iface) if p else None
+
+        if action == 'invoke':
+            for pid, iface, how in ((PAT_INVOKE, mod.IUIAutomationInvokePattern, 'Invoke'),
+                                    (PAT_TOGGLE, mod.IUIAutomationTogglePattern, 'Toggle'),
+                                    (PAT_SELITEM, mod.IUIAutomationSelectionItemPattern, 'Select'),
+                                    (PAT_LEGACY, mod.IUIAutomationLegacyIAccessiblePattern, 'DoDefaultAction')):
+                p = pattern(pid, iface)
+                if p:
+                    getattr(p, how)()
+                    return f'UIA {how}'
+            p = pattern(PAT_EXPAND, mod.IUIAutomationExpandCollapsePattern)
+            if not p:
+                raise UiaError('this element cannot be invoked; click it instead (screenshot + click)')
+            (p.Collapse if p.CurrentExpandCollapseState == 1 else p.Expand)()
+            return 'UIA ExpandCollapse'
+        if action == 'toggle':
+            self._need(pattern(PAT_TOGGLE, mod.IUIAutomationTogglePattern), 'toggled').Toggle()
+        elif action == 'select':
+            self._need(pattern(PAT_SELITEM, mod.IUIAutomationSelectionItemPattern), 'selected').Select()
+        elif action in ('expand', 'collapse'):
+            p = self._need(pattern(PAT_EXPAND, mod.IUIAutomationExpandCollapsePattern), 'expanded or collapsed')
+            (p.Expand if action == 'expand' else p.Collapse)()
+        elif action == 'set_value':
+            p = pattern(PAT_VALUE, mod.IUIAutomationValuePattern)
+            if p and not p.CurrentIsReadOnly:
+                p.SetValue(str(value))
+            else:
+                self._need(pattern(PAT_RANGE, mod.IUIAutomationRangeValuePattern), 'given a value') \
+                    .SetValue(float(value))
+        elif action == 'scroll_into_view':
+            self._need(pattern(PAT_SCROLLITEM, mod.IUIAutomationScrollItemPattern), 'scrolled into view') \
+                .ScrollIntoView()
+        elif action == 'focus':
+            el.SetFocus()
+        return f'UIA {action}'
 
     @staticmethod
     def _need(p, what: str):

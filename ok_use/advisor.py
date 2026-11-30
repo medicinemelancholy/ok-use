@@ -17,8 +17,8 @@ PLAN = {
     'accessible_app': [
         'Read with find_elements (filter by name/role) and element_text: text instead of images, works while '
         'the window is covered.',
-        'Act with element_action (invoke, toggle, select, expand, set_value): no coordinates, no mouse. Windows '
-        'brings the window forward during the action; ok-use puts the previous window back.',
+        'Act with element_action (invoke, toggle, select, expand, set_value): no coordinates, no mouse, and the '
+        "user's foreground window is not taken.",
         'Use screenshot only to check layout or visuals, or when an element is missing or an action fails; '
         'then click/type_text with window=... (background mode first, mode="foreground" if ignored).',
     ],

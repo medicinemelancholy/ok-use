@@ -39,7 +39,7 @@ CHOOSE THE METHOD PER APP. Call inspect_window(window) once for each new app: it
 plan. In short:
 1. Desktop apps with an accessibility tree (most: Win32, WinForms, WPF, WinUI, Explorer, Office, Qt 6, \
 Electron): read with find_elements (filter by name and/or role) and element_text; act with element_action \
-(invoke, toggle, select, expand, set_value). Text costs tens of tokens where a screenshot costs ~1,500-2,500, \
+(invoke, toggle, select, expand, set_value) in the background without taking the user's foreground window. Text costs tens of tokens where a screenshot costs ~1,500-2,500, \
 it works on covered windows, and actions need no coordinates. Take a screenshot only to check visuals or when \
 an element is missing or an action fails.
 2. Games and custom-drawn apps (no tree): screenshot -> click/key/type_text/drag/scroll -> screenshot. Use a \
@@ -164,13 +164,15 @@ def build_server(desktop=None):
 
     @tool()
     def element_action(element: str, action: str = 'invoke', value: str | None = None,
-                       restore_focus: bool = True) -> dict:
-        """Operate an element from find_elements without coordinates or the mouse.
-        action: invoke (press a button/link/menu item; falls back to toggle/select/default action), toggle,
-        select, expand, collapse, set_value (text fields, sliders: pass value), scroll_into_view, focus.
-        Windows brings the window to the front while the action runs; restore_focus puts the previous
-        foreground window back. Returns the element's new state. If it fails, screenshot + click instead."""
-        return uia.act(element, action, value, restore_focus)
+                       allow_focus_change: bool = False) -> dict:
+        """Operate an element from find_elements without coordinates, the mouse or the keyboard, in the
+        background: the user's foreground window is never taken. action: invoke (press a button, link, menu
+        item; for check boxes it toggles), toggle, select, expand, collapse, set_value (text fields; pass
+        value), scroll_into_view, focus. Classic Win32 controls are driven with window messages and others
+        through MSAA. When an element has no background path the call fails and says so; then use
+        click/type_text with mode="background" at its rect, or pass allow_focus_change=True (UI Automation:
+        Windows brings the window forward for a moment and ok-use puts the user's window back)."""
+        return uia.act(element, action, value, allow_focus_change)
 
     @tool()
     def element_text(element: str | None = None, window: Window = None, max_chars: int = 4000) -> dict:
