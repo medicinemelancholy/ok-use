@@ -56,7 +56,19 @@ as a dict (a tool error raises `ToolError`). The ones you need most:
 | `ok.wait(seconds=1)`, `ok.launch(target=...)`, `ok.window_action(window=, action="close")` | |
 
 `window` is an hwnd, a title substring, `"pid:1234"` or `"process:notepad.exe"`.
-Element ids (`e12`) come from `find_elements`; look them up again after the UI changes.
+Element ids (`e12`) come from `find_elements`; look them up again after the UI changes. Look an element
+up by `name=` (and `role=`): a list without a filter stops at `max_results` (40), and a helper that searches
+it misses later elements.
+
+- **Drop-down lists (combo boxes):** pick an item by its text on the combobox itself,
+  `ok.element_action(element=<combobox>, action="select", value="Norway")`. Do not expand the list and
+  hunt for the item.
+- **"would bring its window to the front":** some elements (UWP/WinUI apps such as Calculator, some list
+  items) have no background path, and `element_action` raises this `ToolError`. Pass
+  `allow_focus_change=True` on that call (the previous window is put back right after); wrap such calls so a
+  script retries with it instead of stopping.
+- **Checking a result:** read it as text (`find_elements` values, `element_text` of the field or window)
+  rather than a screenshot.
 
 ## Entering text
 

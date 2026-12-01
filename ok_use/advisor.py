@@ -36,6 +36,12 @@ PLAN = {
         'Background mode (the default with window=...) first; if an action has no visible effect, retry with '
         'mode="foreground".',
     ],
+    'tk_app': [
+        'A Tk (tkinter) window: its accessibility tree shows little more than the window, and canvas content '
+        'has none. Use screenshot (window=..., small max_size) to find what to click.',
+        'Click and type with mode="foreground" from the start: Tk drops posted background clicks on canvases '
+        '(only the first of a quick series registers). Put a predictable series of clicks in one batch call.',
+    ],
     'game': [
         'No accessibility tree: use screenshot (window=..., small max_size to save tokens) and zoom for detail.',
         'Act with click/key/type_text/drag/scroll. Many games read the live mouse/keyboard state and ignore '
@@ -91,6 +97,8 @@ def classify(desk, uia, window) -> dict:
         kind = 'session_browser' if info['pid'] in sessions else 'user_browser'
     elif any(g in cls for g in GAME_CLASSES):
         kind = 'game'
+    elif cls.startswith('tk'):  # TkTopLevel / TkChild
+        kind = 'tk_app'
     elif tree['named'] <= 3 and tree['interactive'] <= 1:
         kind = 'no_tree'
     elif cls.startswith('chrome_widgetwin'):

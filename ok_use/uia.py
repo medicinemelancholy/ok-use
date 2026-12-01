@@ -44,7 +44,7 @@ INTERACTIVE = {50000, 50002, 50003, 50004, 50005, 50007, 50011, 50013, 50015, 50
 # Property ids
 P_RECT, P_CONTROLTYPE, P_NAME, P_ENABLED, P_AUTOMATIONID, P_OFFSCREEN = 30001, 30003, 30005, 30010, 30011, 30022
 P_FRAMEWORK, P_VALUE, P_VALUE_READONLY, P_EXPAND, P_SELECTED, P_TOGGLE = 30024, 30045, 30046, 30070, 30079, 30086
-P_RANGE_VALUE = 30047
+P_RANGE_VALUE, P_NATIVE_HWND, P_HAS_INVOKE = 30047, 30020, 30031
 # Is<Pattern>Available: state properties return defaults (toggle "indeterminate") on elements without the pattern
 P_HAS_EXPAND, P_HAS_RANGE, P_HAS_SELITEM, P_HAS_TOGGLE, P_HAS_VALUE = 30028, 30033, 30036, 30041, 30043
 CACHED = (P_RECT, P_CONTROLTYPE, P_NAME, P_ENABLED, P_AUTOMATIONID, P_VALUE, P_RANGE_VALUE, P_EXPAND, P_SELECTED,
@@ -272,6 +272,10 @@ class Uia:
         if action == 'set_value' and value is None:
             raise ValueError('set_value needs `value`')
         el, hwnd = self._element(element)
+        if action == 'invoke' and self._call(lambda mod, auto: self._select_only(el)):
+            # Calculator's mode menu: "invoke" on these items reported success and changed nothing, and
+            # agents spent several calls finding that "select" works.
+            action = 'select'
         before = w.foreground_window()
         used = None
         if action != 'focus':
@@ -335,6 +339,17 @@ class Uia:
             return True
         w.user32.EnumChildWindows(hwnd, cb, 0)
         return found[0] if len(found) == 1 else None
+
+    def _select_only(self, el) -> bool:
+        """A list/tab/tree item that can be selected but has no Invoke pattern: selecting is its click.
+        Items with Invoke (Explorer's files: invoke opens) keep invoke."""
+        try:
+            if el.CurrentControlType not in (ROLES['listitem'], ROLES['tabitem'], ROLES['treeitem']):
+                return False
+            return bool(el.GetCurrentPropertyValue(P_HAS_SELITEM)) and \
+                not bool(el.GetCurrentPropertyValue(P_HAS_INVOKE))
+        except Exception:  # noqa: BLE001
+            return False
 
     def _background(self, mod, el, top: int, action: str, value):
         """Try the paths that never activate the window; return how it was done, or None."""
@@ -549,6 +564,18 @@ class Uia:
 
         worker_mod = [None]
 
+        def label_text(control_type, native, name) -> str:
+            """A classic label's own text when its accessible name hides it (WinForms sets AccessibleName
+            "Status" on a label that shows "Submitted 1"): UIA reports only the name. Text controls only,
+            never edits, so a password box is not read."""
+            if control_type != ROLES['text']:
+                return ''
+            native = self._value(native) or 0
+            if not native:
+                return ''
+            text = (w.control_text(native) or '').strip()
+            return text if text and text != (self._value(name) or '').strip() else ''
+
         def run(mod, auto):
             worker_mod[0] = mod
             target = el or auto.ElementFromHandle(hwnd)
@@ -566,10 +593,16 @@ class Uia:
             value = self._value(target.GetCurrentPropertyValue(P_VALUE))
             if value:
                 return 'value', value
+            if el is not None:
+                label = label_text(target.CurrentControlType, target.CurrentNativeWindowHandle,
+                                   target.CurrentName)
+                if label:
+                    return 'text', label
             # A container: the visible names of what is inside it, in tree order.
             req = auto.CreateCacheRequest()
             req.AddProperty(P_NAME)
             req.AddProperty(P_CONTROLTYPE)
+            req.AddProperty(P_NATIVE_HWND)
             found = target.FindAllBuildCache(SCOPE_DESCENDANTS,
                                              auto.CreatePropertyCondition(P_OFFSCREEN, False), req)
             seen, parts, size = set(), [], 0
@@ -580,6 +613,9 @@ class Uia:
             for i in range(found.Length if found else 0):
                 e = found.GetElement(i)
                 n = (self._value(e.CachedName) or '').strip()
+                label = label_text(e.CachedControlType, e.CachedNativeWindowHandle, n)
+                if label:
+                    n = f'{n}: {label}' if n else label
                 if n and n not in seen:
                     seen.add(n)
                     parts.append(n)

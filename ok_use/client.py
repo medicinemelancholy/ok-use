@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import base64
 import json
+import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -124,6 +125,11 @@ class Client:
                 value = json.loads(texts[-1])
             except ValueError:
                 value = texts[-1]
+        if isinstance(value, dict) and isinstance(value.get('truncated'), str):
+            # Scripts index result['elements'] and never look at this key: a helper that searched an
+            # unfiltered, capped list missed Calculator's "Eight" button and failed twice. Say it where the
+            # agent reads the script's output.
+            print(f'ok-use: {tool}: {value["truncated"]}', file=sys.stderr)
         if images:
             value = value if isinstance(value, dict) else {'info': value}
             if path:
