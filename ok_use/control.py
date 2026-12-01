@@ -495,7 +495,14 @@ class Desktop:
             if mode == 'background':
                 target = control or w.focused_control(hwnd)
                 for ch in text.replace('\r\n', '\n'):
-                    for unit in w._utf16('\r' if ch == '\n' else ch):
+                    if ch == '\n':
+                        # Enter as the key itself: the app's TranslateMessage makes the '\r' character from it,
+                        # as with a real key. A posted '\r' character alone is ignored by RichEdit-based
+                        # editors (Windows 11 Notepad): the lines ran together.
+                        _post(target, w.WM_KEYDOWN, 0x0D, w.key_lparam(0x0D, False))
+                        _post(target, w.WM_KEYUP, 0x0D, w.key_lparam(0x0D, True))
+                        continue
+                    for unit in w._utf16(ch):
                         _post(target, w.WM_CHAR, unit, 1)
                 return {'mode': mode, 'control': target, 'control_class': w.class_name(target), 'chars': len(text)}
             self._prepare_foreground(hwnd)
@@ -536,8 +543,9 @@ class Desktop:
         if not hwnd:
             raise ValueError('set_text needs a window')
         target = control or w.focused_control(hwnd)
-        buf = ctypes.create_unicode_buffer(text)
-        ok = w.send(target, w.WM_SETTEXT, 0, ctypes.addressof(buf))
+        if 'combobox' in w.class_name(target).lower():  # the focus is reported on the combo, not its edit
+            target = w.combo_edit(target) or target
+        ok = w.set_edit_text(target, text)
         return {'control': target, 'control_class': w.class_name(target), 'ok': bool(ok)}
 
     # -- windows ----------------------------------------------------------------------

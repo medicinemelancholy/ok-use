@@ -427,6 +427,36 @@ def send(hwnd, msg: int, wparam: int = 0, lparam: int = 0, timeout_ms: int = 200
     return result.value
 
 
+def set_edit_text(edit, text: str) -> int:
+    """Replace an edit box's text (WM_SETTEXT) and, when the edit sits inside a combo box, send the combo's
+    owner the CBN_EDITCHANGE that typing sends. Owners that track the text through that notification (the
+    File name box of the Open/Save As dialogs) otherwise keep the old text: Save wrote to the old file."""
+    buf = ctypes.create_unicode_buffer(text)
+    ok = send(edit, WM_SETTEXT, 0, ctypes.addressof(buf))
+    combo = user32.GetParent(edit)
+    if combo and 'combobox' in class_name(combo).lower():
+        owner = user32.GetParent(combo)
+        if owner:
+            cid = user32.GetDlgCtrlID(combo) & 0xFFFF
+            send(owner, 0x0111, (5 << 16) | cid, combo)  # WM_COMMAND, CBN_EDITCHANGE
+    return ok
+
+
+def combo_edit(combo) -> int | None:
+    """The edit box inside an editable combo box (None for a drop-down list)."""
+    info = COMBOBOXINFO()
+    info.cbSize = ctypes.sizeof(COMBOBOXINFO)
+    if user32.GetComboBoxInfo(combo, ctypes.byref(info)) and info.hwndItem:
+        return int(info.hwndItem)
+    return None
+
+
+class COMBOBOXINFO(ctypes.Structure):
+    _fields_ = [('cbSize', wintypes.DWORD), ('rcItem', wintypes.RECT), ('rcButton', wintypes.RECT),
+                ('stateButton', wintypes.DWORD), ('hwndCombo', wintypes.HWND), ('hwndItem', wintypes.HWND),
+                ('hwndList', wintypes.HWND)]
+
+
 def control_text(hwnd, limit: int = 2000) -> str:
     """A control's text via WM_GETTEXT (GetWindowText cannot read edit controls of other processes)."""
     result = ULONG_PTR()
@@ -628,16 +658,28 @@ def key_events(vks_down: list[int], repeat: int = 1, hold: float = 0.0):
             time.sleep(KEY_HOLD)
 
 
+TYPE_CHUNK = 1          # characters per SendInput call
+TYPE_PAUSE = 0.012      # seconds between chunks (5 ms garbled Windows 11 Notepad, 10 ms did not)
+ENTER_PAUSE = 0.04      # seconds before and after each Enter
+
+
 def type_unicode(text: str):
-    inputs = []
-    for ch in text.replace('\r\n', '\n'):
-        if ch == '\n':
-            inputs += [_key_input(0x0D, False), _key_input(0x0D, True)]
-            continue
-        for unit in _utf16(ch):
-            inputs += [_key_input(0, False, unit, True), _key_input(0, True, unit, True)]
-    for i in range(0, len(inputs), 200):
-        _send_inputs(inputs[i:i + 200])
+    """Type text as real input, paced. Characters go as Unicode packets (VK_PACKET). Windows 11 Notepad
+    (and other apps on the text services framework) read a packet's character only when they process it,
+    so packets sent in a burst came out as the last character repeated ("Shopping yyyyyyy"), and a real
+    Enter overtook the characters before it (lines out of order, extra blank lines). So the characters go
+    one at a time ~12 ms apart, and every Enter waits until the line before it has landed. For long text,
+    set_text or the clipboard is faster."""
+    for n, line in enumerate(text.replace('\r\n', '\n').split('\n')):
+        if n:
+            time.sleep(ENTER_PAUSE)
+            _send_inputs([_key_input(0x0D, False), _key_input(0x0D, True)])
+            time.sleep(ENTER_PAUSE)
+        for i in range(0, len(line), TYPE_CHUNK):  # whole characters, so a surrogate pair is never split
+            _send_inputs([k for ch in line[i:i + TYPE_CHUNK] for u in _utf16(ch)
+                          for k in (_key_input(0, False, u, True), _key_input(0, True, u, True))])
+            if i + TYPE_CHUNK < len(line):
+                time.sleep(TYPE_PAUSE)
 
 
 def _utf16(ch: str) -> list[int]:

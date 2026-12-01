@@ -28,6 +28,11 @@ Run scripts with ok-use's Python (it has ok-use and its dependencies installed):
 Write the script to a scratch/temp folder, not into the user's project. Print what you need to see;
 keep the output small (it is what enters your context).
 
+For a fixed sequence with no logic between the steps (fill these fields then press Submit, press these
+buttons, click these points), the MCP tool `batch` does it in one call without a script:
+`batch(steps=[{"tool": "element_action", "element": "e5", "action": "set_value", "value": "Ada"}, ...])`.
+Write a script when the steps depend on what you read in between.
+
 ## The API
 
 ```python

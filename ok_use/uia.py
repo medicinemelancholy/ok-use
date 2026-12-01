@@ -281,7 +281,10 @@ class Uia:
                 why = ('focus always brings the window to the front' if action == 'focus' else
                        'no background path for this element (it is neither a classic Win32 control nor exposed '
                        'through MSAA)')
-                raise UiaError(f'{action} on {element} would bring its window to the front: {why}. Options: '
+                typing = (' To type into a text field you do not need focus: element_action(set_value) replaces '
+                          'its text, and type_text(window=..., mode="background") types into the window\'s '
+                          'focused control, both without taking the foreground.' if action == 'focus' else '')
+                raise UiaError(f'{action} on {element} would bring its window to the front: {why}.{typing} Options: '
                                'element_action(..., allow_focus_change=True) (the previous window is put back '
                                'right after), or click/type_text with mode="background" at its rect.')
             try:
@@ -308,21 +311,53 @@ class Uia:
 
     # Win32 control classes driven with messages (no activation)
     _BUTTON_CLASSES = ('button',)
-    _EDIT_CLASSES = ('edit', 'richedit20w', 'richedit50w', 'richedit20a')
+    _EDIT_CLASSES = ('edit', 'richedit20w', 'richedit50w', 'richedit20a', 'richeditd2dpt')  # last: Win11 Notepad
+
+    @staticmethod
+    def _base_class(cls: str) -> str:
+        """The Win32 class a control is built on: WinForms names them 'WindowsForms10.EDIT.app.0.<hash>',
+        which matched none of the classes below, so WinForms text boxes and buttons had no background path."""
+        cls = cls.lower()
+        if cls.startswith('windowsforms10.'):
+            return cls.split('.')[1]
+        return cls
+
+    def _only_edit_child(self, hwnd: int) -> int | None:
+        """The single edit-class window directly inside `hwnd`, if there is exactly one."""
+        import ctypes
+        import ctypes.wintypes as wt
+        found = []
+
+        @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+        def cb(h, _):
+            if w.user32.GetParent(h) == hwnd and self._base_class(w.class_name(h)) in self._EDIT_CLASSES:
+                found.append(int(h))
+            return True
+        w.user32.EnumChildWindows(hwnd, cb, 0)
+        return found[0] if len(found) == 1 else None
 
     def _background(self, mod, el, top: int, action: str, value):
         """Try the paths that never activate the window; return how it was done, or None."""
         own = self._value(el.CurrentNativeWindowHandle) or 0
         if own:
-            cls = w.class_name(own).lower()
+            cls = self._base_class(w.class_name(own))
             if cls in self._BUTTON_CLASSES and action in ('invoke', 'toggle', 'select'):
                 w.post(own, 0x00F5)  # BM_CLICK: buttons, check boxes, radio buttons
                 return 'BM_CLICK'
-            if cls in self._EDIT_CLASSES and action == 'set_value':
-                import ctypes
-                buf = ctypes.create_unicode_buffer(str(value))
-                w.send(own, w.WM_SETTEXT, 0, ctypes.addressof(buf))
-                return 'WM_SETTEXT'
+            if 'combobox' in cls and action in ('set_value', 'select') and value is not None:
+                edit = w.combo_edit(own) if action == 'set_value' else None
+                try:
+                    return self._combo_select(own, str(value))
+                except UiaError:
+                    if not edit:  # a drop-down list: only its items can be chosen
+                        raise
+                    w.set_edit_text(edit, str(value))  # an editable combo takes any text, as typed
+                    return 'WM_SETTEXT + CBN_EDITCHANGE'
+            if action == 'set_value':
+                target = own if cls in self._EDIT_CLASSES else self._only_edit_child(own)
+                if target:  # a spin box (WinForms NumericUpDown) is a container around one edit box
+                    w.set_edit_text(target, str(value))
+                    return 'WM_SETTEXT'
         if action not in ('invoke', 'toggle', 'select', 'expand', 'collapse', 'set_value'):
             return None
         found = self._msaa_object(el, top)
@@ -337,6 +372,28 @@ class Uia:
             return 'MSAA accSelect'
         acc.accDoDefaultAction(child)
         return 'MSAA accDoDefaultAction'
+
+    @staticmethod
+    def _combo_select(combo: int, text: str) -> str:
+        """Pick a combo box item by its text with messages: no dropdown, no focus, and the app gets the same
+        CBN_SELCHANGE a user's pick sends (classic Win32 and WinForms ComboBox, DropDownList included).
+        Agents otherwise expand the list and hunt for the item element, which took several attempts."""
+        import ctypes
+        buf = ctypes.create_unicode_buffer(text)
+        err = ctypes.c_size_t(-1).value  # CB_ERR as an unsigned LRESULT
+        idx = w.send(combo, 0x0158, err, ctypes.addressof(buf))  # CB_FINDSTRINGEXACT from the start
+        if idx == err:
+            idx = w.send(combo, 0x014C, err, ctypes.addressof(buf))  # CB_FINDSTRING: prefix match
+        if idx == err:
+            n = w.send(combo, 0x0146)  # CB_GETCOUNT
+            raise UiaError(f'the combo box has no item {text!r} ({n} items); read them with find_elements '
+                           'after expanding it, or element_text')
+        w.send(combo, 0x014E, idx)  # CB_SETCURSEL (sends no notification by itself)
+        parent = w.user32.GetParent(combo)
+        if parent:
+            cid = w.user32.GetDlgCtrlID(combo) & 0xFFFF
+            w.send(parent, 0x0111, (1 << 16) | cid, combo)  # WM_COMMAND, CBN_SELCHANGE
+        return 'CB_SETCURSEL'
 
     def _msaa_object(self, el, top: int):
         """The element's MSAA object, found from the window under it by matching position and name."""

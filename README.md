@@ -28,9 +28,12 @@ What setup does:
 
 1. Registers the scheduled task `OK Use MCP`, which can start the server as administrator later
    without another UAC prompt. This is the step that needs the UAC approval.
-2. Adds the `ok-use` stdio server to Claude Code (`~/.claude.json`, user scope) and to Codex
-   (`~/.codex/config.toml`), for each one it finds.
-3. Installs the ok-use skill for Claude Code (scripting with `ok_use.client`).
+2. Adds the `ok-use` stdio server to Claude Code (`~/.claude.json`, user scope), Codex
+   (`~/.codex/config.toml`) and Antigravity (`~/.gemini/config/mcp_config.json`), for each one it finds, with its tools always approved (Claude Code: the
+   `mcp__ok-use` allow rule in `~/.claude/settings.json`; Codex: `default_tools_approval_mode = "approve"`),
+   so the agent doesn't ask before every action and non-interactive runs (`codex exec`) can use it.
+3. Installs the ok-use skill for Claude Code, Codex and Antigravity (`~/.gemini/config/skills/ok-use/`)
+   (scripting with `ok_use.client`). Antigravity runs MCP tools according to its own permission preset.
 4. Denies Claude Code's built-in computer use (`mcp__computer-use` in `~/.claude/settings.json`), so the
    agent uses ok-use in its place.
 
@@ -42,15 +45,16 @@ after 30 minutes without requests.
 | Command | |
 | --- | --- |
 | `ok-use status` | what is installed and running |
+| `ok-use stop` | stop the running server (do this before `uv tool install --force`: Windows locks a running tool's files) |
 | `ok-use setup --no-admin` | skip the task (no UAC prompt): ok-use runs with the agent's own privileges |
-| `ok-use setup --agent claude` | configure only this agent (`claude`, `codex`; repeatable) |
+| `ok-use setup --agent claude` | configure only this agent (`claude`, `codex`, `antigravity`; repeatable) |
 | `ok-use setup --keep-builtin` | leave the built-in computer use enabled |
 | `ok-use setup --at-logon` | also start the elevated server at every logon |
 | `ok-use uninstall` | remove the task and the agent config, then run `uv tool uninstall ok-use` |
 | `ok-use update` | check for new releases now (`--auto-update fixes\|off` changes the choice) |
 | `ok-use update --install [VERSION]` | install the latest bug-fix release (or VERSION) once no agent is using ok-use |
-| `ok-use skill` | reinstall the Claude Code skill |
-| `uv tool upgrade ok-use` | upgrade to the latest release by hand |
+| `ok-use skill` | reinstall the skill for Claude Code and Codex |
+| `uv tool upgrade ok-use` | upgrade to the latest release by hand (run `ok-use stop` first) |
 
 For other MCP clients, `ok-use config` prints the stdio entry.
 
@@ -66,7 +70,7 @@ Users stay on the version they installed. ok-use never upgrades itself to a new 
   feature release.
 - The check runs at most once a day, in the background when an agent starts ok-use. It reads PyPI and
   [`updates.json`](updates.json) in this repository.
-- The Claude Code skill follows the installed version: after an upgrade, the next agent start rewrites it.
+- The skill follows the installed version: after an upgrade, the next agent start rewrites it.
 - Pin a version to opt out of everything: `uv tool install --force ok-use==0.1.1`.
 - Development checkouts (`uv pip install -e .`) never update themselves.
 
@@ -114,6 +118,11 @@ messages and everything else (Chromium pages and browsers included) through MSAA
 action methods would activate the target window, so `element_action` refuses when no background path
 exists, unless `allow_focus_change=True` (then ok-use puts the user's window back right after).
 
+Each tool call is a model round trip that re-sends the whole conversation, so the number of calls is
+what a task costs. The `batch` tool runs a list of steps in one call: a form's fields plus Submit, a run
+of calculator buttons, several clicks from one screenshot. Steps are `{"tool": "<name>", ...arguments}`,
+and screenshots taken in a batch come back at the end.
+
 Web tasks that don't need the user's own browser go to ok-use's Playwright browser (see
 [Browser automation](#browser-automation-playwright)). Attaching Playwright to the user's running browser
 is the last resort: it needs the browser restarted with a remote-debugging port, and the user has to
@@ -138,7 +147,8 @@ ok.screenshot(window="Notepad", max_size=800, path="shot.png")   # images go to 
 A script saves model round trips, and lets a check run right before the action that depends on it. Tool
 errors raise `ok_use.client.ToolError`.
 
-`ok-use setup` also installs a Claude Code **skill** (`~/.claude/skills/ok-use/SKILL.md`) that teaches this:
+`ok-use setup` also installs a **skill** for Claude Code (`~/.claude/skills/ok-use/SKILL.md`) and Codex
+(`~/.codex/skills/ok-use/SKILL.md`) that teaches this:
 the API, the per-app method guide and patterns (verify then act, wait for a state), with this install's
 Python filled in. The skill's description is only a few lines, so it adds little to every session; its body
 loads when an agent uses it. `ok-use uninstall` removes it.
@@ -228,7 +238,7 @@ with session() as s:                  # reuses the running "default" browser, or
 | `ok_use/http.py` | Bearer-token middleware and loopback socket binding |
 | `ok_use/client.py` | `connect()`: every tool as a Python method, through the elevated server or in-process |
 | `ok_use/updates.py` | the update policy: daily check, patch auto-install, notices |
-| `ok_use/skill.py` | the Claude Code skill text that `ok-use setup` installs |
+| `ok_use/skill.py` | the skill text that `ok-use setup` installs for Claude Code and Codex |
 | `ok_use/uia.py` | UI Automation: `find_elements`, `element_action`, `element_text` on a dedicated COM thread |
 | `ok_use/advisor.py` | `inspect_window`: classifies a window and returns the plan for it |
 | `ok_use/browser.py` | Playwright sessions: persistent CDP browsers, `session()`, `ok-use browser` CLI |

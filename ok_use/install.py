@@ -4,6 +4,7 @@ setup:
   1. registers the scheduled task (one UAC prompt) so the stdio bridge can start an elevated server on demand
   2. adds the `ok-use` stdio server to Claude Code (~/.claude.json) and Codex (~/.codex/config.toml)
   3. denies the built-in computer-use MCP in Claude Code (~/.claude/settings.json) so ok-use replaces it
+  4. installs the ok-use skill (scripting with ok_use.client) for each configured agent
 """
 from __future__ import annotations
 
@@ -18,11 +19,20 @@ from . import settings, task, updates
 
 NAME = 'ok-use'
 BUILTIN = 'mcp__computer-use'
+ALLOW_RULE = f'mcp__{NAME}'  # Claude Code permission rule: every tool of the ok-use server, no prompt
 HOME = Path.home()
 CLAUDE_JSON = HOME / '.claude.json'
 CLAUDE_SETTINGS = HOME / '.claude' / 'settings.json'
 CODEX_TOML = HOME / '.codex' / 'config.toml'
 CLAUDE_SKILL = HOME / '.claude' / 'skills' / 'ok-use' / 'SKILL.md'
+CODEX_SKILL = HOME / '.codex' / 'skills' / 'ok-use' / 'SKILL.md'
+# Antigravity's global customization root: mcp_config.json and skills/<name>/SKILL.md
+AGY_ROOT = HOME / '.gemini' / 'config'
+AGY_MCP = AGY_ROOT / 'mcp_config.json'
+AGY_SKILL = AGY_ROOT / 'skills' / 'ok-use' / 'SKILL.md'
+SKILLS = {'claude': ('Claude Code', CLAUDE_SKILL), 'codex': ('Codex', CODEX_SKILL),
+          'antigravity': ('Antigravity', AGY_SKILL)}
+AGENTS = ('claude', 'codex', 'antigravity')
 
 
 def _say(*parts):
@@ -88,6 +98,15 @@ def configure_claude(deny_builtin: bool) -> list[str]:
     data.setdefault('mcpServers', {})[NAME] = {'type': 'stdio', 'command': command, 'args': args, 'env': {}}
     _write_json(CLAUDE_JSON, data)
     done.append(f'Claude Code: added user MCP server "{NAME}" to {CLAUDE_JSON}')
+    cfg = _read_json(CLAUDE_SETTINGS)
+    allow = cfg.setdefault('permissions', {}).setdefault('allow', [])
+    if ALLOW_RULE not in allow:
+        allow.append(ALLOW_RULE)
+        _write_json(CLAUDE_SETTINGS, cfg)
+        state = settings.load()
+        state['allowed_tools'] = True
+        settings.save(state)
+    done.append(f'Claude Code: always allow the ok-use tools ({ALLOW_RULE}) in {CLAUDE_SETTINGS}')
     if deny_builtin:
         cfg = _read_json(CLAUDE_SETTINGS)
         deny = cfg.setdefault('permissions', {}).setdefault('deny', [])
@@ -98,16 +117,35 @@ def configure_claude(deny_builtin: bool) -> list[str]:
             state['denied_builtin'] = True
             settings.save(state)
         done.append(f'Claude Code: denied the built-in computer-use tools ({BUILTIN}) in {CLAUDE_SETTINGS}')
-    done.append(install_skill())
+    done.append(install_skill('claude'))
     return done
 
 
-def install_skill() -> str:
+def install_skill(agent: str = 'claude') -> str:
     """The skill that teaches agents to script ok-use (ok_use.client) with this install's Python."""
     from . import skill
     from .updates import current_version
-    _write_atomic(CLAUDE_SKILL, skill.render(_console_python(), current_version()))
-    return f'Claude Code: installed the ok-use skill (scripting with ok_use.client) to {CLAUDE_SKILL}'
+    label, path = SKILLS[agent]
+    _write_atomic(path, skill.render(_console_python(), current_version()))
+    return f'{label}: installed the ok-use skill (scripting with ok_use.client) to {path}'
+
+
+def install_skills() -> list[str]:
+    """`ok-use skill`: (re)install the skill for every agent found on this machine."""
+    return [install_skill(a) for a, present in installed_agents().items() if present] or \
+        ['No supported agent found.']
+
+
+def _remove_skill(agent: str) -> list[str]:
+    label, path = SKILLS[agent]
+    if not path.exists():
+        return []
+    path.unlink()
+    try:
+        path.parent.rmdir()
+    except OSError:
+        pass
+    return [f'{label}: removed the ok-use skill']
 
 
 def _console_python() -> str:
@@ -122,14 +160,16 @@ def sync_skill() -> str | None:
     Leaves it alone when it is not installed: the user may have removed it on purpose."""
     from . import skill
     from .updates import current_version
-    try:
-        text = CLAUDE_SKILL.read_text(encoding='utf-8')
-    except OSError:
-        return None
-    if skill.stamp(text) == (current_version(), _console_python()):
-        return None
-    install_skill()
-    return f'updated the ok-use skill to {current_version()}'
+    updated = []
+    for agent, (label, path) in SKILLS.items():
+        try:
+            text = path.read_text(encoding='utf-8')
+        except OSError:
+            continue
+        if skill.stamp(text) != (current_version(), _console_python()):
+            install_skill(agent)
+            updated.append(label)
+    return f'updated the ok-use skill to {current_version()} ({", ".join(updated)})' if updated else None
 
 
 def unconfigure_claude() -> list[str]:
@@ -148,13 +188,16 @@ def unconfigure_claude() -> list[str]:
             _write_json(CLAUDE_SETTINGS, cfg)
             done.append('Claude Code: re-allowed the built-in computer-use tools')
         settings.save(state)
-    if CLAUDE_SKILL.exists():
-        CLAUDE_SKILL.unlink()
-        try:
-            CLAUDE_SKILL.parent.rmdir()
-        except OSError:
-            pass
-        done.append('Claude Code: removed the ok-use skill')
+    state = settings.load()
+    if state.pop('allowed_tools', False):
+        cfg = _read_json(CLAUDE_SETTINGS)
+        allow = cfg.get('permissions', {}).get('allow', [])
+        if ALLOW_RULE in allow:
+            allow.remove(ALLOW_RULE)
+            _write_json(CLAUDE_SETTINGS, cfg)
+            done.append('Claude Code: removed the always-allow rule for the ok-use tools')
+        settings.save(state)
+    done += _remove_skill('claude')
     return done
 
 
@@ -169,20 +212,60 @@ def configure_codex() -> list[str]:
     text = _strip_toml_table(text, f'mcp_servers.{NAME}').rstrip()
     block = (f'[mcp_servers.{NAME}]\ncommand = {_toml_str(command)}\n'
              f'args = [{", ".join(_toml_str(a) for a in args)}]\n'
-             'startup_timeout_sec = 45\ntool_timeout_sec = 600\n')
+             'startup_timeout_sec = 45\ntool_timeout_sec = 600\n'
+             # always approve: without it every call prompts, and `codex exec` refuses them outright
+             # ("MCP tool call requires approval, but approval policy is never")
+             'default_tools_approval_mode = "approve"\n')
     _write_atomic(CODEX_TOML, (text + '\n\n' if text else '') + block)
-    return [f'Codex: added MCP server "{NAME}" to {CODEX_TOML}']
+    return [f'Codex: added MCP server "{NAME}" to {CODEX_TOML}', install_skill('codex')]
 
 
 def unconfigure_codex() -> list[str]:
+    done = _remove_skill('codex')
     if not CODEX_TOML.exists():
-        return []
+        return done
     text = CODEX_TOML.read_text(encoding='utf-8')
     stripped = _strip_toml_table(text, f'mcp_servers.{NAME}')
     if stripped == text:
-        return []
+        return done
     _write_atomic(CODEX_TOML, stripped.rstrip() + '\n')
-    return [f'Codex: removed MCP server "{NAME}"']
+    return [f'Codex: removed MCP server "{NAME}"'] + done
+
+
+# -- Antigravity ------------------------------------------------------------------------------
+def antigravity_installed() -> bool:
+    return AGY_ROOT.is_dir()
+
+
+def installed_agents() -> dict[str, bool]:
+    return {'claude': claude_installed(), 'codex': codex_installed(), 'antigravity': antigravity_installed()}
+
+
+def _read_agy() -> dict:
+    try:
+        text = AGY_MCP.read_text(encoding='utf-8').strip()
+    except OSError:
+        return {}
+    return json.loads(text) if text else {}  # Antigravity creates it empty
+
+
+def configure_antigravity() -> list[str]:
+    command, args = server_entry()
+    data = _read_agy()
+    data.setdefault('mcpServers', {})[NAME] = {'command': command, 'args': args}
+    _write_json(AGY_MCP, data)
+    return [f'Antigravity: added MCP server "{NAME}" to {AGY_MCP} (tool approval follows its permission preset, '
+            'e.g. Turbo runs them without asking)', install_skill('antigravity')]
+
+
+def unconfigure_antigravity() -> list[str]:
+    done = _remove_skill('antigravity')
+    data = _read_agy()
+    if NAME in data.get('mcpServers', {}):
+        del data['mcpServers'][NAME]
+        _write_json(AGY_MCP, data)
+        done.insert(0, f'Antigravity: removed MCP server "{NAME}"')
+    return done
 
 
 # -- the elevated part ------------------------------------------------------------------------
@@ -253,11 +336,12 @@ def setup(port: int, idle_timeout: int, admin: bool, at_logon: bool, agents: lis
         if not task_ok:
             ok = False
             _say('  ok-use will still work, without admin rights. Re-run `ok-use setup` to retry.')
-    found = {'claude': claude_installed(), 'codex': codex_installed()}
-    chosen = agents or [a for a, present in found.items() if present] or ['claude']
+    chosen = agents or [a for a, present in installed_agents().items() if present] or ['claude']
     for agent in chosen:
         try:
-            for line in (configure_claude(deny_builtin) if agent == 'claude' else configure_codex()):
+            configure = {'claude': lambda: configure_claude(deny_builtin), 'codex': configure_codex,
+                         'antigravity': configure_antigravity}[agent]
+            for line in configure():
                 _say('  ' + line)
         except Exception as e:  # noqa: BLE001
             ok = False
@@ -269,7 +353,7 @@ def setup(port: int, idle_timeout: int, admin: bool, at_logon: bool, agents: lis
 
 
 def uninstall() -> int:
-    lines = unconfigure_claude() + unconfigure_codex()
+    lines = unconfigure_claude() + unconfigure_codex() + unconfigure_antigravity()
     if task.exists():
         _say('Removing the elevated task: approve the UAC prompt...')
         ok, msg = _elevated(['uninstall-task'])
@@ -299,7 +383,9 @@ def status() -> int:
         'server': info and {k: info[k] for k in ('url', 'pid', 'elevated')},
         'claude_code': {'configured': bool(claude), 'builtin_computer_use_denied': BUILTIN in deny,
                         'skill_installed': CLAUDE_SKILL.exists()},
-        'codex': {'configured': bool(codex)},
+        'codex': {'configured': bool(codex), 'skill_installed': CODEX_SKILL.exists()},
+        'antigravity': {'configured': NAME in _read_agy().get('mcpServers', {}),
+                        'skill_installed': AGY_SKILL.exists()},
         'update': updates.status(),
     }, indent=2))
     return 0

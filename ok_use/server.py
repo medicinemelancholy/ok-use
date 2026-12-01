@@ -52,7 +52,13 @@ Playwright to it: that needs the browser restarted with remote debugging and the
 no prompts, full DOM control. Use the window tools only for what Playwright cannot reach (permission prompts, \
 native file dialogs).
 
-SCRIPTS. For multi-step work (fill several fields then submit, check a state right before acting, loop until something appears) write a short Python script instead of one call per step: `from ok_use.client import connect; ok = connect()` gives every tool as a method (ok.find_elements(window=...), ok.element_action(...), ok.screenshot(window=..., path="x.png")), through the same elevated server. Run it with this server's Python (get_status reports it as "python"; use python.exe, not pythonw.exe).
+BATCH. Every tool call is a model round trip that re-reads the whole conversation, so the number of calls is \
+what a task costs. Put every sequence you can predict into ONE batch call: all of a form's fields plus Submit, a \
+run of calculator buttons, the clicks on several targets from one screenshot, typing then a key. End the batch \
+with one check (element_text, find_elements or a screenshot) instead of checking after each step. Do not take a \
+screenshot after every action: check once, when the result matters.
+
+SCRIPTS. For work that needs logic between steps (check a state right before acting, loop until something appears, read a list then act on each item) write a short Python script instead of one call per step: `from ok_use.client import connect; ok = connect()` gives every tool as a method (ok.find_elements(window=...), ok.element_action(...), ok.screenshot(window=..., path="x.png")), through the same elevated server. Run it with this server's Python (get_status reports it as "python"; use python.exe, not pythonw.exe).
 
 COORDINATES. Pixels of the latest screenshot of the same target (the screen, or one window), so take a \
 screenshot of a target before clicking by coordinates. find_elements rects use the same frame.
@@ -78,9 +84,11 @@ def build_server(desktop=None):
 
     desk = desktop or Desktop()
     mcp = MCPServer(NAME, instructions=INSTRUCTIONS)
+    tools: dict[str, Any] = {}  # name -> plain function, for batch
 
     def tool():
         def deco(fn):
+            tools[fn.__name__] = fn
             if asyncio.iscoroutinefunction(fn):
                 @functools.wraps(fn)
                 async def wrapper(*args, **kwargs):
@@ -174,8 +182,8 @@ def build_server(desktop=None):
                        allow_focus_change: bool = False) -> dict:
         """Operate an element from find_elements without coordinates, the mouse or the keyboard, in the
         background: the user's foreground window is never taken. action: invoke (press a button, link, menu
-        item; for check boxes it toggles), toggle, select, expand, collapse, set_value (text fields; pass
-        value), scroll_into_view, focus. Classic Win32 controls are driven with window messages and others
+        item; for check boxes it toggles), toggle, select, expand, collapse, set_value (text fields, or a
+        combo box's item by its text; pass value), scroll_into_view, focus. Classic Win32 controls are driven with window messages and others
         through MSAA. When an element has no background path the call fails and says so; then use
         click/type_text with mode="background" at its rect, or pass allow_focus_change=True (UI Automation:
         Windows brings the window forward for a moment and ok-use puts the user's window back)."""
@@ -265,7 +273,11 @@ def build_server(desktop=None):
     # -- keyboard ----------------------------------------------------------------------
     @tool()
     def type_text(text: str, window: Window = None, mode: str = 'auto', control: int | None = None) -> dict:
-        """Type text (any Unicode; newlines press Enter) into the focused control, or into `control`."""
+        """Type text (any Unicode; newlines press Enter) into the focused control, or into `control`.
+        In background mode (the default with a window) it goes to the window's focused control without
+        focusing the window: no need to focus or click the field first.
+        Real (foreground) typing is paced at ~12 ms per character so every app keeps up; for long text use
+        set_text, or clipboard_write + key("ctrl+v")."""
         return desk.type_text(text, window, mode, control)
 
     @tool()
@@ -369,6 +381,47 @@ def build_server(desktop=None):
         """Wait (up to 60 s), e.g. for an app to load before the next screenshot."""
         await asyncio.sleep(max(0.0, min(60.0, seconds)))
         return {'waited': seconds}
+
+    @tool()
+    async def batch(steps: list[dict], stop_on_error: bool = True) -> list:
+        """Run several ok-use tools in ONE call, in order. Use it for every sequence you can predict: fill a
+        form's fields and press Submit, press a run of calculator keys, click several targets, type then press
+        a key. Each step is {"tool": "<tool name>", ...that tool's arguments}, e.g.
+        [{"tool": "element_action", "element": "e5", "action": "set_value", "value": "Ada"},
+         {"tool": "element_action", "element": "e9", "action": "invoke"},
+         {"tool": "element_text", "element": "e12"}].
+        A step may be {"tool": "wait", "seconds": 0.5}. Screenshots and zooms in the batch are returned at the
+        end. Every separate tool call costs a model round trip that re-reads the whole conversation, so one
+        batch of 10 steps is far cheaper and faster than 10 calls. Stops at the first failing step unless
+        stop_on_error=False; the result says which steps ran."""
+        results, images = [], []
+        for i, step in enumerate(steps or []):
+            step = dict(step)
+            name = step.pop('tool', None) or step.pop('name', None)
+            args = step.pop('args', None) or step
+            fn = tools.get(name or '')
+            if fn is None or name == 'batch':
+                results.append({'step': i, 'tool': name, 'error': f'unknown tool {name!r}'})
+                if stop_on_error:
+                    break
+                continue
+            try:
+                out = fn(**args)
+                if asyncio.iscoroutine(out):
+                    out = await out
+            except Exception as e:  # noqa: BLE001
+                results.append({'step': i, 'tool': name, 'error': f'{type(e).__name__}: {e}'})
+                if stop_on_error:
+                    break
+                continue
+            if isinstance(out, list):  # screenshot / zoom: [Image, info json]
+                images.extend(x for x in out if isinstance(x, Image))
+                info = next((x for x in out if isinstance(x, str)), None)
+                results.append({'step': i, 'tool': name, 'result': json.loads(info) if info else 'image'})
+            else:
+                results.append({'step': i, 'tool': name, 'result': out})
+        summary = {'ran': len(results), 'of': len(steps or []), 'steps': results}
+        return [*images, json.dumps(summary, ensure_ascii=False, default=str)]
 
     return mcp
 
@@ -498,11 +551,18 @@ class _Activity:
     def __init__(self, app):
         import time
         self.app, self.inflight, self.last = app, 0, time.monotonic()
+        self.on_shutdown = None
 
     async def __call__(self, scope, receive, send):
         import time
         if scope['type'] != 'http':
             return await self.app(scope, receive, send)
+        if scope.get('path') == '/shutdown' and scope.get('method') == 'POST' and self.on_shutdown:
+            # `ok-use stop` (behind the bearer check): an upgrade must not replace files under a running server
+            from starlette.responses import PlainTextResponse
+            await PlainTextResponse('stopping')(scope, receive, send)
+            self.on_shutdown()
+            return
         self.inflight += 1
         try:
             await self.app(scope, receive, send)
@@ -542,6 +602,11 @@ def serve_http(port: int, token: str, idle_timeout: float = 0):
          f'connection record: {record}' + (f'; exits after {idle_timeout:.0f}s idle' if idle_timeout else ''))
     server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=port, log_level='warning',
                                            access_log=False, log_config=None))
+
+    def stop():
+        _log('stop requested, exiting')
+        server.should_exit = True
+    activity.on_shutdown = stop
 
     async def watch_idle():
         while not server.should_exit:
@@ -601,7 +666,7 @@ def _log_to_file():
     sys.stdout = sys.stdout or f
 
 
-COMMANDS = ['serve', 'setup', 'uninstall', 'status', 'update', 'skill', 'config', 'install-task',
+COMMANDS = ['serve', 'setup', 'uninstall', 'status', 'update', 'skill', 'config', 'stop', 'install-task',
             'uninstall-task']
 
 
@@ -624,7 +689,7 @@ def main(argv: list[str] | None = None) -> int:
                         help='HTTP: exit after this many idle seconds (0 = never; the task uses 1800)')
     parser.add_argument('--no-admin', action='store_true', help='setup: skip the elevated task (no UAC prompt)')
     parser.add_argument('--at-logon', action='store_true', help='setup: also start the elevated server at logon')
-    parser.add_argument('--agent', action='append', choices=['claude', 'codex'],
+    parser.add_argument('--agent', action='append', choices=['claude', 'codex', 'antigravity'],
                         help='setup: configure only this agent (repeatable; default: every one found)')
     parser.add_argument('--keep-builtin', action='store_true',
                         help='setup: do not deny the built-in computer-use tools in Claude Code')
@@ -645,7 +710,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == 'update':
         return install.update_command(args.auto_update, args.install)
     if args.command == 'skill':
-        print(install.install_skill())
+        print('\n'.join(install.install_skills()))
+        return 0
+    if args.command == 'stop':
+        from .bridge import stop_server
+        print(stop_server())
         return 0
     if args.command == 'uninstall':
         return install.uninstall()

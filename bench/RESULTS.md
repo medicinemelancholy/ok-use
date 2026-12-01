@@ -1,0 +1,227 @@
+# Agent use comparison: ok-use vs computer use
+
+The same agent did four Windows desktop tasks two ways:
+
+- **ok-use:** the default install, ok-use's MCP tools plus its skill (`ok-use setup` installs both).
+- **computer use:** the agent's own built-in computer use, with ok-use turned off.
+
+Two agents were tested, each against its own computer use:
+
+| Agent | Model | Runs |
+| --- | --- | --- |
+| Codex CLI (`codex exec`, full access) | gpt-6.2-sol, medium effort | 5 per task and arm (40) |
+| Claude Code (desktop app, Code tab, auto mode) | Haiku 5.5, medium effort | 4 per task and arm (32) |
+
+ok-use 0.1.2, 2026-11-30 to 2026-12-01. The ok-use server was warm: started once and shared, as in real use. [REPRODUCE.md](REPRODUCE.md) explains how to run it again.
+
+## Summary
+
+- **Codex: ok-use wins.** It was 2.4x cheaper ($0.085 against $0.203 per run), 1.4x faster and used 3.2x fewer tokens. It was cheaper on every task and faster on three, and even on Notepad. It passed 19/20 runs, against 20/20 for computer use.
+- **Claude Code with Haiku 5.5: computer use wins.** ok-use was 1.9x dearer ($0.112 against $0.058 per run) and 1.3x slower. It won only the order form, where it was 3.9x cheaper and 1.9x faster. It passed 15/16 runs, against 16/16.
+- **Why the results differ:** Codex followed ok-use's skill, writing scripts and reading app text instead of screenshots. Haiku never used the skill's scripts. It made one tool call per action, often with a screenshot after each, and its context grew past 100K tokens. Claude Code's computer use batches actions (`computer_batch`) and does well with Haiku.
+- **ok-use bug found:** in Notepad's Save As dialog, setting the file name with `set_text` or `set_value` changes the box, but Save still writes to the old name. Haiku hit this in most of its ok-use Notepad runs, and it caused its one failure.
+- **After optimizing ok-use for this (unreleased build, one run per task): ok-use wins with Haiku too.** It averaged $0.025 and 52 s per run, against $0.058 and 71 s for computer use, and passed all 4 runs. See [Claude Code after optimizing ok-use](#claude-code-after-optimizing-ok-use).
+
+## Codex (gpt-6.2-sol, medium)
+
+![Codex: average API cost and time per run](compare.svg)
+
+| average per run | ok-use | computer use | ok-use vs computer use |
+| --- | --- | --- | --- |
+| passed | 19/20 | 20/20 | |
+| API cost | $0.0854 | $0.2032 | 2.4x cheaper |
+| time | 80 s | 114 s | 1.4x faster |
+| tokens | 291k | 928k | 3.2x fewer |
+
+**Per task (average per run)**
+
+| task | passed: ok-use / computer use | API cost: ok-use / computer use | time: ok-use / computer use | tokens: ok-use / computer use |
+| --- | --- | --- | --- | --- |
+| T1 Notepad | 4/5 / 5/5 | $0.1021 / $0.2139 (2.1x cheaper) | 97 / 99 s (1.0x faster) | 315k / 821k (2.6x fewer) |
+| T2 Calculator | 5/5 / 5/5 | $0.0592 / $0.1075 (1.8x cheaper) | 69 / 110 s (1.6x faster) | 235k / 505k (2.1x fewer) |
+| T3 Order form | 5/5 / 5/5 | $0.1101 / $0.2424 (2.2x cheaper) | 95 / 133 s (1.4x faster) | 354k / 1,268k (3.6x fewer) |
+| T6 Click targets | 5/5 / 5/5 | $0.0703 / $0.2489 (3.5x cheaper) | 60 / 114 s (1.9x faster) | 259k / 1,119k (4.3x fewer) |
+
+**Secondary: ok-use without the skill (A1)** (MCP tools only, one tool call per action; not the default install)
+
+| average per run | passed | API cost | time | tokens |
+| --- | --- | --- | --- | --- |
+| ok-use without the skill | 20/20 | $0.1260 (1.6x cheaper than computer use) | 68 s (1.7x faster) | 490k (1.9x fewer) |
+
+The tools-only arm (ok-use's MCP tools without the skill, A1) wasn't re-run on Notepad. Its Notepad runs started from the previous run's Notepad session (see Method), so its numbers are only a rough guide.
+
+## Claude Code (Haiku 5.5, medium)
+
+![Claude Code: average API cost and time per run](compare-claude.svg)
+
+| average per run | ok-use | computer use | ok-use vs computer use |
+| --- | --- | --- | --- |
+| passed | 15/16 | 16/16 | |
+| API cost | $0.1124 | $0.0580 | 1.9x dearer |
+| time | 92 s | 71 s | 1.3x slower |
+| tokens | 3,223k | 1,523k | 2.1x more |
+
+**Per task (average per run)**
+
+| task | passed: ok-use / computer use | API cost: ok-use / computer use | time: ok-use / computer use | tokens: ok-use / computer use |
+| --- | --- | --- | --- | --- |
+| T1 Notepad | 3/4 / 4/4 | $0.2825 / $0.0506 (5.6x dearer) | 157 / 65 s (2.4x slower) | 6,436k / 1,197k (5.4x more) |
+| T2 Calculator | 4/4 / 4/4 | $0.0814 / $0.0724 (1.1x dearer) | 85 / 73 s (1.2x slower) | 2,531k / 1,709k (1.5x more) |
+| T3 Order form | 4/4 / 4/4 | $0.0199 / $0.0771 (3.9x cheaper) | 50 / 98 s (1.9x faster) | 1,395k / 2,052k (1.5x fewer) |
+| T6 Click targets | 4/4 / 4/4 | $0.0657 / $0.0319 (2.1x dearer) | 76 / 48 s (1.6x slower) | 2,528k / 1,136k (2.2x more) |
+
+- **Notepad:** ok-use averaged 6.4M tokens and 157 s per run. Every ok-use run fought the Save As dialog (the bug above), and one never saved the file. Another passed only after its first saves wrote over `t1.txt` and created a stray file, which it then deleted, probably from the shell, though the task said not to.
+- **Order form:** ok-use filled each field with `element_action`, needing no screenshots, so it was cheaper and faster.
+- **Calculator and click targets:** ok-use pressed one button per tool call (up to 72 calls) and took many screenshots. Computer use batched its clicks.
+- **Long prompts:** 299 of the 784 model calls had prompts over 100K tokens, which Haiku 5.5 bills at 5x. This hits whichever arm builds the longer context, so costs are priced call by call.
+
+## Claude Code after optimizing ok-use
+
+The Haiku runs showed what made ok-use expensive for a model that doesn't load the skill:
+- **Model calls cost the most.** Every Claude Code call resends about 74K tokens of fixed context, so cost follows the number of model calls. ok-use averaged 33 per run against computer use's 16: one action per call, often followed by a screenshot.
+- **No way to group actions.** Computer use has `computer_batch`; ok-use had no equivalent outside the skill's scripts.
+
+Changes in ok-use (in the working copy, not yet released):
+- **`batch` tool:** runs a list of ok-use steps in one call, such as all of a form's fields plus Submit, a run of calculator buttons, or one round's clicks.
+- **Server instructions:** they now put the number of calls first: "put every predictable sequence into ONE batch call", and "check once at the end, not after every action".
+- **Save As fix:** setting the file name with `set_value` or `set_text` now sends the change notice that typing sends, so Save uses the new name.
+- **Typing fixes:**
+  - Foreground typing is paced. Windows 11 Notepad garbled fast input: runs of repeated characters and out-of-order lines.
+  - Background typing sends Enter as a key, because Notepad dropped the line breaks.
+  - `set_value` works on Notepad's editor.
+  - A refused focus now explains that a text field can be filled without focus.
+
+One run per task with the optimized ok-use (batch `main-claude-opt`, Haiku 5.5, same setup). Each cell shows API cost / time / model calls:
+
+| task | ok-use optimized | ok-use before (avg of 4) | computer use (avg of 4) |
+| --- | --- | --- | --- |
+| T1 Notepad | $0.024 / 55 s / 20 | $0.283 / 157 s / 62 | $0.051 / 65 s / 12 |
+| T2 Calculator | $0.048 / 70 s / 21 | $0.081 / 85 s / 27 | $0.072 / 73 s / 17 |
+| T3 Order form | $0.015 / 40 s / 12 | $0.020 / 50 s / 17 | $0.077 / 98 s / 22 |
+| T6 Click targets | $0.014 / 44 s / 10 | $0.066 / 76 s / 28 | $0.032 / 48 s / 12 |
+| **average** | **$0.025 / 52 s / 16** | $0.112 / 92 s / 33 | $0.058 / 71 s / 16 |
+
+- **Result:** all 4 runs passed. The optimized ok-use was 2.3x cheaper and 1.4x faster than computer use with Haiku, and 4.4x cheaper than ok-use before the changes.
+- **Batch use:** Haiku used `batch` in the order form, click-targets and Calculator runs.
+- **Small sample:** this is one run per task, so it shows the direction, not a settled number.
+- **Notepad run:** it ran before the background-typing fixes, so it typed in foreground mode.
+
+## Method
+
+- **Tasks:**
+  - T1: type 8 lines in Notepad, Replace, Save As.
+  - T2: four Calculator results, including Scientific mode and the Length converter.
+  - T3: submit three orders through a WinForms order form.
+  - T6: click 15 numbered targets in order, over 3 rounds.
+- **Checking:** each run is checked against the app's real end state: the saved file, the submitted orders, the click log, or the converter's display.
+- **API cost:** standard rates per million tokens. Prices are from third-party price lists and the Claude API reference, not checked against the providers' own pages.
+  - gpt-6.2-sol: $2.00 uncached input, $0.10 cached input, $10.00 output. Codex's logs don't report cache writes, so they're priced as input.
+  - claude-haiku-5-5: $0.10 input, $0.01 cache read, $0.125 cache write (5 minutes), $0.50 output, and 5x all of these for a call whose prompt is over 100K tokens.
+- **Run order:** shuffled per repeat. Arms are switched by turning the agent's computer use and ok-use's MCP server and skill on and off.
+- **Resolution:**
+  - Codex: the Calculator, order form and click-targets runs are a mix of 5120x2160 (`main-codex`) and 2560x1600 (`main-codex-2k`, `main-codex-fix`) runs. Its Notepad runs were all re-run at 5120x2160 (`main-codex-t1`).
+  - Claude Code: all runs at 5120x2160 (`main-claude`).
+- **Claude Code runs:** each run is a new Code-tab session started by the orchestrating session, in `C:\bench\work`. Computer-use runs needed the user to allow app access every time. Wall time runs from the session's first message to its last.
+- **Dropped runs:** listed with reasons in `runs/dropped/results.csv`, and each re-run.
+  - Codex: 6 runs where the mouse moved while the agent worked, and one harness error (a crashed attempt left its finished targets window open).
+  - Claude Code, setup problems found and fixed during the batch:
+    - Computer use couldn't find the test apps by name. They now get Start-menu entries named like their windows.
+    - An administrator window (Clash Verge) overlapping the form was masked over it. Overlapping administrator windows are now minimized.
+    - The app changes "@" in a session prompt to "＠". The order-form task text is now read from a file, for both arms.
+    - One run's access dialog was interrupted.
+  - Notepad, both agents: Windows 11 Notepad reopened the previous run's session, with unsaved text, a filled-in Replace bar and an error popup. The harness now clears Notepad's saved session before each Notepad run. All Claude Notepad runs, and Codex's ok-use and computer-use Notepad runs, were re-run.
+- **Regenerate:**
+  - `python bench/compare.py main-codex +main-codex-2k +main-codex-fix +main-codex-t1` prints the Codex tables and writes `compare.svg`.
+  - `python bench/compare.py main-claude` does the same for Claude Code, writing `compare-claude.svg`.
+  - `python bench/report.py` with the same arguments gives per-arm medians.
+
+In the raw data:
+- Codex: ok-use is arm A2, computer use is B and ok-use without the skill is A1.
+- Claude Code: ok-use is CA and computer use is CB.
+
+## Cold start (batch `cold-2k`, T2, 3 reps per arm, ok-use server stopped before every run)
+
+| arm | passed | median time s | Codex start-up (median) | first desktop call | later calls |
+| --- | --- | --- | --- | --- | --- |
+| A1 | 3/3 | 76 | 5.7 s (warm runs: 6.9 s) | 0.1 s | 0.2 s |
+| A2 | 3/3 | 74 | 8.0 s (warm: 5.3 s) | 1.2 s | 3.0 s |
+| B | 3/3 | 116 | 8.0 s (warm: 7.0 s) | 0.7 s | 3.3 s |
+
+ok-use's cold start (~1.2 s to launch the elevated server) does not show up: the stdio bridge starts the server
+as soon as Codex spawns it, in parallel with Codex's own start-up, so the server is ready before the first tool
+call. Start-up differences between cold and warm runs are within run-to-run noise.
+
+# Pilot results (2026-11-30, ok-use 0.1.2, gpt-6.2-sol medium, 1 rep per cell)
+
+Batches: `pilot2` (T1, T2, T6) and `pilot2-t3` (T3 re-run with the exe form). Full-access `codex exec` for every arm. Medians of 1 rep — directional only; the main run uses 5 reps.
+
+| task | arm | ok | time s | tokens | uncached in | out | model calls | images | fg changes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| T1 | A1 | 1/1 | 94 | 767,801 | 58,770 | 1,959 | 24 | 0 | 4 |
+| T1 | A2 | 1/1 | 127 | 399,953 | 31,103 | 2,130 | 16 | 2 | 2 |
+| T1 | B | 1/1 | 121 | 850,745 | 59,173 | 1,684 | 25 | 15 | 2 |
+| T2 | A1 | 1/1 | 59 | 319,242 | 20,106 | 1,024 | 10 | 1 | 0 |
+| T2 | A2 | 1/1 | 79 | 237,044 | 22,840 | 1,724 | 9 | 0 | 0 |
+| T2 | B | 1/1 | 109 | 456,640 | 35,135 | 1,025 | 15 | 22 | 0 |
+| T3 | A1 | 1/1 | 84 | 512,061 | 41,633 | 1,692 | 16 | 22 | 0 |
+| T3 | A2 | 1/1 | 113 | 254,307 | 19,867 | 2,376 | 10 | 4 | 0 |
+| T3 | B | 1/1 | 219 | 1,944,975 | 68,335 | 1,952 | 32 | 24 | 4 |
+| T6 | A1 | 1/1 | 37 | 216,284 | 31,237 | 471 | 7 | 10 | 0 |
+| T6 | A2 | 1/1 | 50 | 188,659 | 18,161 | 770 | 8 | 6 | 2 |
+| T6 | B | 1/1 | 117 | 603,993 | 30,057 | 1,136 | 22 | 36 | 0 |
+
+| arm | passed | total time s | total tokens | total uncached input |
+| --- | --- | --- | --- | --- |
+| A1 | 4/4 | 273 | 1,815,388 | 151,746 |
+| A2 | 4/4 | 369 | 1,079,963 | 91,971 |
+| B | 4/4 | 566 | 3,856,353 | 192,700 |
+
+Recordings (5120x2160 HEVC, run start/end marks in `timeline.json`): `C:\Users\xuudo\Videos\open-edit\projects\ok-use-bench\source\pilot2\screen.mp4` (394 MB) and
+`...\source\pilot2-t3\screen.mp4` (234 MB).
+
+## Antigravity (arm G), test run — not part of the comparison
+
+The benchmark compares ok-use with computer use. Antigravity offers its agent no computer use (its tools are
+files, shell, subagents, web search and MCP), so arm G has no baseline and is left out of the comparison. Its
+runs (`agy-test2`, `main-G`: 20/20 passed) are kept for reference only. In all of them it used ok-use through the
+skill's `ok_use.client` scripts, never the MCP tools.
+
+Antigravity's agent, Gemini 4 Hydrogen (Medium), Turbo permissions, ok-use MCP + skill (batch `agy-test2`, after a
+restart so the MCP server loaded). Token counts are decoded from Antigravity's conversation store (no published
+schema), so treat them as approximate.
+
+| task | arm | ok | time s | tokens | uncached in | out | model calls |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| T3 | G | 3/3 orders | 87 | 307,066 | 50,105 | 5,007 | 13 |
+
+It had ok-use's MCP tools (through Antigravity's `call_mcp_tool`) but chose the skill's scripts (`ok_use.client`:
+91 `element_action`, 21 `find_elements` calls in its code). The first try (`agy-test`, before the restart, skill
+only) also passed, in 162 s / 660k tokens.
+
+## Start-up cost
+
+ok-use's real use: one elevated server, started once, shared by every agent session until it has been idle for
+30 minutes. The runner warms it once per batch, which matches that.
+
+| | ok-use | Codex computer use |
+| --- | --- | --- |
+| server cold start (once per 30 min idle) | 1.1 s (3 runs: 1.13 / 1.12 / 1.11 s); warm call through the server ~4 ms | no shared server |
+| Codex start-up per session, incl. MCP/plugin spawn (median) | A1 8.0 s, A2 10.1 s | 9.5 s |
+| first desktop call vs later calls (median) | A1 0.1 vs 0.2 s; A2 1.0 vs 1.2 s | 0.6 vs 0.7 s |
+| prompt to first desktop action | A1 ~5 s; A2 ~10 s (reads the skill) | ~10 s (reads its skill and docs every session) |
+
+Computed by `python bench/startup.py pilot2 pilot2-t3` (from rollout timestamps); the cold start with `ok-use stop`
+then a timed first call. All of it is already inside each run's wall time except ok-use's once-per-idle cold start.
+
+### Computer use warms up in every session
+
+Codex starts computer use's `cua_repl` runtime per session and its Windows helper on the first request (first
+call 0.6 s vs 0.7 s later: cheap). The real warm-up is the reading its skill asks for before any action, every
+session:
+
+| per session, before the first desktop action | computer use (B) | ok-use + skill (A2) | ok-use MCP only (A1) |
+| --- | --- | --- | --- |
+| docs read into context | ~5.8k–8.3k tokens (SKILL.md, guidance, api, confirmations) | ~1.4k–1.5k tokens (SKILL.md) | none |
+| first desktop action at | 14–22 s | ~10 s (one run 20 s) | ~5 s |
+
+Those tokens stay in context and are re-sent with every later model call of the session (mostly as cached input).
