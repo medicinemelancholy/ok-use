@@ -413,13 +413,25 @@ def status() -> int:
     return 0
 
 
+def _ask(question: str) -> str | None:
+    """The user's answer in a terminal; None when unattended. stdin redirected from NUL passes isatty() on
+    Windows, so end of input also counts as unattended (setup crashed with EOFError)."""
+    if not (sys.stdin and sys.stdin.isatty()):
+        return None
+    try:
+        return input(question)
+    except EOFError:
+        print()
+        return None
+
+
 def choose_auto_approve(choice: str | None) -> bool:
     """Whether Claude Code and Codex run ok-use's tools without asking each time. Asks when run in a terminal
     without --auto-approve; unattended (an agent ran setup) it keeps the previous choice, else asks-each-time."""
-    if choice is None and sys.stdin and sys.stdin.isatty():
-        answer = input('Let Claude Code and Codex use ok-use without asking before each action? This includes '
-                       'run_command, which runs as administrator. Without it they ask every time, and '
-                       '`codex exec` cannot use ok-use. [Y/n] ')
+    answer = _ask('Let Claude Code and Codex use ok-use without asking before each action? This includes '
+                  'run_command, which runs as administrator. Without it they ask every time, and '
+                  '`codex exec` cannot use ok-use. [Y/n] ') if choice is None else None
+    if answer is not None:
         choice = 'no' if answer.strip().lower().startswith('n') else 'yes'
     state = settings.load()
     # an install from before the question had the rule added without asking: keep it until asked
@@ -432,8 +444,9 @@ def choose_auto_approve(choice: str | None) -> bool:
 
 def choose_auto_update(choice: str | None) -> str:
     """Record whether bug-fix releases install automatically. Asks when run in a terminal without --auto-update."""
-    if choice is None and sys.stdin and sys.stdin.isatty():
-        answer = input('Install bug-fix updates automatically? Feature releases always ask first. [Y/n] ')
+    answer = (_ask('Install bug-fix updates automatically? Feature releases always ask first. [Y/n] ')
+              if choice is None else None)
+    if answer is not None:
         choice = 'off' if answer.strip().lower().startswith('n') else 'fixes'
     if choice is None:
         choice = updates.mode()  # unattended (an agent ran setup without asking): keep the current choice
