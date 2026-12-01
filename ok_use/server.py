@@ -68,8 +68,14 @@ then show only its client area, even when it is covered.
 MODE for click/key/type_text/scroll with a window: "background" (default) posts messages without focusing the \
 window or moving the cursor; "foreground" focuses it and sends real input. Background input works for most \
 classic Win32/WinForms/WPF apps but games and Chromium content often ignore it: if an action has no visible \
-effect, retry with mode="foreground". drag uses real input by default. Prefer element_action, set_text or \
-type_text over clicking into text boxes.
+effect, retry with mode="foreground". drag uses real input by default.
+TEXT ENTRY. To put more than a few words into a field or editor (several lines, a path, a form value), set it in \
+one step: element_action(action="set_value", value=...) on the field from find_elements, or set_text(window=...) \
+on the focused edit control. Both are instant, work in the background and cannot garble, also when the task says \
+"type". Then check once with element_text. If neither reaches the field, or the text must go in at the cursor \
+without replacing the rest: clipboard_write + key("ctrl+v"). Use type_text for short input and when keystrokes \
+themselves matter (a search box that reacts to each key, a terminal, a game); it is slower (one character at a \
+time in some editors) and background typing can report success while the app ignores it.
 ADMIN. get_status says whether the server is elevated; windows with controllable=false belong to elevated \
 processes. run_command and launch run with the server's privileges. Minimized windows cannot be captured: \
 window_action(action="show_noactivate") first."""
@@ -273,12 +279,13 @@ def build_server(desktop=None):
     # -- keyboard ----------------------------------------------------------------------
     @tool()
     def type_text(text: str, window: Window = None, mode: str = 'auto', control: int | None = None) -> dict:
-        """Type text (any Unicode; newlines press Enter) into the focused control, or into `control`.
-        In background mode (the default with a window) it goes to the window's focused control without
+        """Type text as keystrokes (any Unicode; newlines press Enter) into the focused control, or into
+        `control`. For more than a few words use element_action(set_value) or set_text instead (instant, cannot
+        garble); type_text is for short input and for apps that react to each key. In background mode (the default with a window) it goes to the window's focused control without
         focusing the window: no need to focus or click the field first.
         Real (foreground) typing goes as fast as the app takes it (~2 ms per character) in most apps; text
         boxes on the text services framework (Windows 11 Notepad, UWP/WinUI) need ~12 ms per character
-        ("paced" in the result): for long text there use set_text, or clipboard_write + key("ctrl+v")."""
+        ("paced" in the result). Check the result with element_text: background typing can be ignored."""
         return desk.type_text(text, window, mode, control)
 
     @tool()
@@ -292,8 +299,11 @@ def build_server(desktop=None):
 
     @tool()
     def set_text(text: str, window: str | int, control: int | None = None) -> dict:
-        """Replace the whole text of an edit control (the focused one, or `control`) without typing.
-        Background-safe; the app may not see it as user input."""
+        """Replace the whole text of an edit control (the focused one, or `control`) in one step: the way to
+        enter several lines or a long value (Notepad's editor, a text box, a file-name box), instant, in the
+        background, never garbled. Prefer it (or element_action set_value) to type_text for more than a few
+        words, also when asked to "type". A rare app that tracks keystrokes itself may miss it: check with
+        element_text, and fall back to clipboard_write + key("ctrl+v")."""
         return desk.set_text(text, window, control)
 
     # -- windows ------------------------------------------------------------------------
@@ -322,7 +332,8 @@ def build_server(desktop=None):
 
     @tool()
     def clipboard_write(text: str) -> dict:
-        """Put text on the clipboard."""
+        """Put text on the clipboard. With key("ctrl+v") it enters a block of text at the cursor in one step,
+        where set_value/set_text cannot reach the field or the text must not replace the rest."""
         import win32clipboard as cb
         cb.OpenClipboard()
         try:

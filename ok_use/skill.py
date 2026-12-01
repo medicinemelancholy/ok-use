@@ -58,6 +58,15 @@ as a dict (a tool error raises `ToolError`). The ones you need most:
 `window` is an hwnd, a title substring, `"pid:1234"` or `"process:notepad.exe"`.
 Element ids (`e12`) come from `find_elements`; look them up again after the UI changes.
 
+## Entering text
+
+More than a few words (several lines, a path, a form value): set it in one step with
+`ok.element_action(element=..., action="set_value", value=...)` or `ok.set_text(text=..., window=...)` (the
+focused edit control), also when the task says "type". Both are instant, work in the background and cannot
+garble; check once with `element_text`. If neither reaches the field, or the text goes in at the cursor:
+`ok.clipboard_write(text=...)` then `ok.key(keys="ctrl+v", window=...)`. Keep `type_text` for short input and
+for apps that react to each keystroke.
+
 ## Choose the method per app
 
 Call `inspect_window` once per new app and follow its `plan`:

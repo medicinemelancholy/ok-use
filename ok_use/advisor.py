@@ -19,6 +19,8 @@ PLAN = {
         'the window is covered.',
         'Act with element_action (invoke, toggle, select, expand, set_value): no coordinates, no mouse, and the '
         "user's foreground window is not taken.",
+        'Enter text with set_value on the field (or set_text on the focused edit control) in one step, also '
+        'several lines and also when asked to "type"; type_text only for short input.',
         'Use screenshot only to check layout or visuals, or when an element is missing or an action fails; '
         'then click/type_text with window=... (background mode first, mode="foreground" if ignored).',
     ],
