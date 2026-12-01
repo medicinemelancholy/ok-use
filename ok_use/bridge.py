@@ -38,28 +38,28 @@ def live_server() -> dict | None:
         return None
 
 
-def stop_server(timeout: float = 15) -> str:
+def stop_server(timeout: float = 15) -> tuple[bool, str]:
     """Ask the running HTTP server to exit (`ok-use stop`), e.g. before `uv tool install --force`: Windows
     keeps a running Python environment's files locked, and uv then leaves the tool half-removed."""
     import urllib.request
     import psutil
     info = live_server()
     if not info:
-        return 'no ok-use server is running'
+        return True, 'no ok-use server is running'
     parts = urlsplit(info['url'])
     req = urllib.request.Request(f'{parts.scheme}://{parts.netloc}/shutdown', data=b'', method='POST',
                                  headers={'Authorization': f'Bearer {info["token"]}'})
     try:
         urllib.request.urlopen(req, timeout=5).read()
     except Exception as e:  # noqa: BLE001
-        return (f'the server (pid {info["pid"]}) did not accept the stop request ({e}); a server from an older '
+        return False, (f'the server (pid {info["pid"]}) did not accept the stop request ({e}); a server from an older '
                 'version has no stop command: it exits after 30 minutes without requests')
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline and psutil.pid_exists(int(info['pid'])):
         time.sleep(0.2)
     if psutil.pid_exists(int(info['pid'])):
-        return f'asked the server (pid {info["pid"]}) to stop; it is still running'
-    return f'stopped the ok-use server (pid {info["pid"]})'
+        return False, f'asked the server (pid {info["pid"]}) to stop; it is still running'
+    return True, f'stopped the ok-use server (pid {info["pid"]})'
 
 
 def start_server(timeout: float = START_TIMEOUT) -> dict:

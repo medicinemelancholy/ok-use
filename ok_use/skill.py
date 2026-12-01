@@ -30,7 +30,7 @@ keep the output small (it is what enters your context).
 
 For a fixed sequence with no logic between the steps (fill these fields then press Submit, press these
 buttons, click these points), the MCP tool `batch` does it in one call without a script:
-`batch(steps=[{"tool": "element_action", "element": "e5", "action": "set_value", "value": "Ada"}, ...])`.
+`batch(steps=[{{"tool": "element_action", "element": "e5", "action": "set_value", "value": "Ada"}}, ...])`.
 Write a script when the steps depend on what you read in between.
 
 ## The API

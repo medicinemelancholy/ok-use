@@ -2,7 +2,8 @@
 
 setup:
   1. registers the scheduled task (one UAC prompt) so the stdio bridge can start an elevated server on demand
-  2. adds the `ok-use` stdio server to Claude Code (~/.claude.json) and Codex (~/.codex/config.toml)
+  2. adds the `ok-use` stdio server to Claude Code (~/.claude.json), Codex (~/.codex/config.toml) and
+     Antigravity (~/.gemini/config/mcp_config.json)
   3. denies the built-in computer-use MCP in Claude Code (~/.claude/settings.json) so ok-use replaces it
   4. installs the ok-use skill (scripting with ok_use.client) for each configured agent
 """
@@ -91,22 +92,38 @@ def claude_installed() -> bool:
     return CLAUDE_JSON.exists() or (HOME / '.claude').is_dir()
 
 
-def configure_claude(deny_builtin: bool) -> list[str]:
+def _claude_allow_rule(approve: bool) -> str | None:
+    """Add or remove the Claude Code rule that runs every ok-use tool without asking. Removes only a rule
+    ok-use added (a rule the user wrote stays)."""
+    cfg = _read_json(CLAUDE_SETTINGS)
+    allow = cfg.setdefault('permissions', {}).setdefault('allow', [])
+    state = settings.load()
+    if approve:
+        if ALLOW_RULE not in allow:
+            allow.append(ALLOW_RULE)
+            _write_json(CLAUDE_SETTINGS, cfg)
+            state['allowed_tools'] = True
+            settings.save(state)
+        return f'Claude Code: ok-use tools run without asking ({ALLOW_RULE} allowed in {CLAUDE_SETTINGS})'
+    if state.pop('allowed_tools', False):
+        if ALLOW_RULE in allow:
+            allow.remove(ALLOW_RULE)
+            _write_json(CLAUDE_SETTINGS, cfg)
+        settings.save(state)
+        return 'Claude Code: removed the always-allow rule for the ok-use tools (Claude Code asks before each call)'
+    return None
+
+
+def configure_claude(deny_builtin: bool, approve: bool = False) -> list[str]:
     done = []
     command, args = server_entry()
     data = _read_json(CLAUDE_JSON)
     data.setdefault('mcpServers', {})[NAME] = {'type': 'stdio', 'command': command, 'args': args, 'env': {}}
     _write_json(CLAUDE_JSON, data)
     done.append(f'Claude Code: added user MCP server "{NAME}" to {CLAUDE_JSON}')
-    cfg = _read_json(CLAUDE_SETTINGS)
-    allow = cfg.setdefault('permissions', {}).setdefault('allow', [])
-    if ALLOW_RULE not in allow:
-        allow.append(ALLOW_RULE)
-        _write_json(CLAUDE_SETTINGS, cfg)
-        state = settings.load()
-        state['allowed_tools'] = True
-        settings.save(state)
-    done.append(f'Claude Code: always allow the ok-use tools ({ALLOW_RULE}) in {CLAUDE_SETTINGS}')
+    line = _claude_allow_rule(approve)
+    if line:
+        done.append(line)
     if deny_builtin:
         cfg = _read_json(CLAUDE_SETTINGS)
         deny = cfg.setdefault('permissions', {}).setdefault('deny', [])
@@ -188,15 +205,8 @@ def unconfigure_claude() -> list[str]:
             _write_json(CLAUDE_SETTINGS, cfg)
             done.append('Claude Code: re-allowed the built-in computer-use tools')
         settings.save(state)
-    state = settings.load()
-    if state.pop('allowed_tools', False):
-        cfg = _read_json(CLAUDE_SETTINGS)
-        allow = cfg.get('permissions', {}).get('allow', [])
-        if ALLOW_RULE in allow:
-            allow.remove(ALLOW_RULE)
-            _write_json(CLAUDE_SETTINGS, cfg)
-            done.append('Claude Code: removed the always-allow rule for the ok-use tools')
-        settings.save(state)
+    if _claude_allow_rule(False):
+        done.append('Claude Code: removed the always-allow rule for the ok-use tools')
     done += _remove_skill('claude')
     return done
 
@@ -206,18 +216,20 @@ def codex_installed() -> bool:
     return CODEX_TOML.parent.is_dir()
 
 
-def configure_codex() -> list[str]:
+def configure_codex(approve: bool = False) -> list[str]:
     command, args = server_entry()
     text = CODEX_TOML.read_text(encoding='utf-8') if CODEX_TOML.exists() else ''
     text = _strip_toml_table(text, f'mcp_servers.{NAME}').rstrip()
     block = (f'[mcp_servers.{NAME}]\ncommand = {_toml_str(command)}\n'
              f'args = [{", ".join(_toml_str(a) for a in args)}]\n'
              'startup_timeout_sec = 45\ntool_timeout_sec = 600\n'
-             # always approve: without it every call prompts, and `codex exec` refuses them outright
-             # ("MCP tool call requires approval, but approval policy is never")
-             'default_tools_approval_mode = "approve"\n')
+             # approve without asking, when the user chose it: otherwise every call prompts, and `codex exec`
+             # refuses them outright ("MCP tool call requires approval, but approval policy is never")
+             + ('default_tools_approval_mode = "approve"\n' if approve else ''))
     _write_atomic(CODEX_TOML, (text + '\n\n' if text else '') + block)
-    return [f'Codex: added MCP server "{NAME}" to {CODEX_TOML}', install_skill('codex')]
+    return [f'Codex: added MCP server "{NAME}" to {CODEX_TOML}'
+            + (' (its tools run without asking)' if approve else ' (Codex asks before each call)'),
+            install_skill('codex')]
 
 
 def unconfigure_codex() -> list[str]:
@@ -241,12 +253,19 @@ def installed_agents() -> dict[str, bool]:
     return {'claude': claude_installed(), 'codex': codex_installed(), 'antigravity': antigravity_installed()}
 
 
-def _read_agy() -> dict:
+def _read_agy(strict: bool = True) -> dict:
+    """Antigravity's mcp_config.json. A file that is not strict JSON (comments, trailing commas) raises when
+    `strict` (setup must not overwrite it) and reads as {} otherwise (status, uninstall go on)."""
     try:
         text = AGY_MCP.read_text(encoding='utf-8').strip()
     except OSError:
         return {}
-    return json.loads(text) if text else {}  # Antigravity creates it empty
+    try:
+        return json.loads(text) if text else {}  # Antigravity creates it empty
+    except json.JSONDecodeError as e:
+        if strict:
+            raise ValueError(f'{AGY_MCP} is not valid JSON ({e}); fix it, then run setup again') from e
+        return {}
 
 
 def configure_antigravity() -> list[str]:
@@ -260,7 +279,7 @@ def configure_antigravity() -> list[str]:
 
 def unconfigure_antigravity() -> list[str]:
     done = _remove_skill('antigravity')
-    data = _read_agy()
+    data = _read_agy(strict=False)
     if NAME in data.get('mcpServers', {}):
         del data['mcpServers'][NAME]
         _write_json(AGY_MCP, data)
@@ -321,7 +340,7 @@ def uninstall_task(result: str | None) -> int:
 
 # -- commands ---------------------------------------------------------------------------------
 def setup(port: int, idle_timeout: int, admin: bool, at_logon: bool, agents: list[str] | None,
-          deny_builtin: bool, auto_update: str | None = None) -> int:
+          deny_builtin: bool, auto_update: str | None = None, auto_approve: str | None = None) -> int:
     if _ephemeral():
         _say(f'WARNING: running from a temporary environment ({sys.executable}). The agent config and the task '
              'would point at it. Install first with:  uv tool install ok-use')
@@ -337,9 +356,11 @@ def setup(port: int, idle_timeout: int, admin: bool, at_logon: bool, agents: lis
             ok = False
             _say('  ok-use will still work, without admin rights. Re-run `ok-use setup` to retry.')
     chosen = agents or [a for a, present in installed_agents().items() if present] or ['claude']
+    approve = choose_auto_approve(auto_approve) if {'claude', 'codex'} & set(chosen) else False
     for agent in chosen:
         try:
-            configure = {'claude': lambda: configure_claude(deny_builtin), 'codex': configure_codex,
+            configure = {'claude': lambda: configure_claude(deny_builtin, approve),
+                         'codex': lambda: configure_codex(approve),
                          'antigravity': configure_antigravity}[agent]
             for line in configure():
                 _say('  ' + line)
@@ -381,14 +402,32 @@ def status() -> int:
         'this_process_elevated': win32.is_admin(),
         'task_installed': task.exists(),
         'server': info and {k: info[k] for k in ('url', 'pid', 'elevated')},
+        'tools_auto_approved': bool(settings.load().get('auto_approve', False)),
         'claude_code': {'configured': bool(claude), 'builtin_computer_use_denied': BUILTIN in deny,
                         'skill_installed': CLAUDE_SKILL.exists()},
         'codex': {'configured': bool(codex), 'skill_installed': CODEX_SKILL.exists()},
-        'antigravity': {'configured': NAME in _read_agy().get('mcpServers', {}),
+        'antigravity': {'configured': NAME in _read_agy(strict=False).get('mcpServers', {}),
                         'skill_installed': AGY_SKILL.exists()},
         'update': updates.status(),
     }, indent=2))
     return 0
+
+
+def choose_auto_approve(choice: str | None) -> bool:
+    """Whether Claude Code and Codex run ok-use's tools without asking each time. Asks when run in a terminal
+    without --auto-approve; unattended (an agent ran setup) it keeps the previous choice, else asks-each-time."""
+    if choice is None and sys.stdin and sys.stdin.isatty():
+        answer = input('Let Claude Code and Codex use ok-use without asking before each action? This includes '
+                       'run_command, which runs as administrator. Without it they ask every time, and '
+                       '`codex exec` cannot use ok-use. [Y/n] ')
+        choice = 'no' if answer.strip().lower().startswith('n') else 'yes'
+    state = settings.load()
+    # an install from before the question had the rule added without asking: keep it until asked
+    previous = state.get('auto_approve', state.get('allowed_tools', False))
+    approve = bool(previous) if choice is None else choice == 'yes'
+    state['auto_approve'] = approve
+    settings.save(state)
+    return approve
 
 
 def choose_auto_update(choice: str | None) -> str:

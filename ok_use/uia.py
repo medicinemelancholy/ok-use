@@ -330,7 +330,7 @@ class Uia:
 
         @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
         def cb(h, _):
-            if w.user32.GetParent(h) == hwnd and self._base_class(w.class_name(h)) in self._EDIT_CLASSES:
+            if (w.user32.GetParent(h) or 0) == hwnd and self._base_class(w.class_name(h)) in self._EDIT_CLASSES:
                 found.append(int(h))
             return True
         w.user32.EnumChildWindows(hwnd, cb, 0)
@@ -344,10 +344,12 @@ class Uia:
             if cls in self._BUTTON_CLASSES and action in ('invoke', 'toggle', 'select'):
                 w.post(own, 0x00F5)  # BM_CLICK: buttons, check boxes, radio buttons
                 return 'BM_CLICK'
-            if 'combobox' in cls and action in ('set_value', 'select') and value is not None:
+            if w.is_combo(own) and action in ('set_value', 'select') and value is not None:
                 edit = w.combo_edit(own) if action == 'set_value' else None
                 try:
-                    return self._combo_select(own, str(value))
+                    # an editable combo takes the text exactly: a prefix match picked another item ('report'
+                    # chose the history entry 'report-final.txt' and Save overwrote it)
+                    return self._combo_select(own, str(value), prefix=not edit)
                 except UiaError:
                     if not edit:  # a drop-down list: only its items can be chosen
                         raise
@@ -374,7 +376,7 @@ class Uia:
         return 'MSAA accDoDefaultAction'
 
     @staticmethod
-    def _combo_select(combo: int, text: str) -> str:
+    def _combo_select(combo: int, text: str, prefix: bool = True) -> str:
         """Pick a combo box item by its text with messages: no dropdown, no focus, and the app gets the same
         CBN_SELCHANGE a user's pick sends (classic Win32 and WinForms ComboBox, DropDownList included).
         Agents otherwise expand the list and hunt for the item element, which took several attempts."""
@@ -382,7 +384,7 @@ class Uia:
         buf = ctypes.create_unicode_buffer(text)
         err = ctypes.c_size_t(-1).value  # CB_ERR as an unsigned LRESULT
         idx = w.send(combo, 0x0158, err, ctypes.addressof(buf))  # CB_FINDSTRINGEXACT from the start
-        if idx == err:
+        if idx == err and prefix:
             idx = w.send(combo, 0x014C, err, ctypes.addressof(buf))  # CB_FINDSTRING: prefix match
         if idx == err:
             n = w.send(combo, 0x0146)  # CB_GETCOUNT

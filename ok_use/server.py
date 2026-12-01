@@ -276,8 +276,9 @@ def build_server(desktop=None):
         """Type text (any Unicode; newlines press Enter) into the focused control, or into `control`.
         In background mode (the default with a window) it goes to the window's focused control without
         focusing the window: no need to focus or click the field first.
-        Real (foreground) typing is paced at ~12 ms per character so every app keeps up; for long text use
-        set_text, or clipboard_write + key("ctrl+v")."""
+        Real (foreground) typing goes as fast as the app takes it (~2 ms per character) in most apps; text
+        boxes on the text services framework (Windows 11 Notepad, UWP/WinUI) need ~12 ms per character
+        ("paced" in the result): for long text there use set_text, or clipboard_write + key("ctrl+v")."""
         return desk.type_text(text, window, mode, control)
 
     @tool()
@@ -406,9 +407,10 @@ def build_server(desktop=None):
                     break
                 continue
             try:
-                out = fn(**args)
-                if asyncio.iscoroutine(out):
-                    out = await out
+                # the same argument validation and coercion as a direct call ("1234" -> 1234 for an int), and
+                # sync tools on a worker thread as MCP runs them, so the event loop is not blocked
+                meta = mcp._tool_manager.get_tool(name).fn_metadata
+                out = await meta.call_fn(fn, asyncio.iscoroutinefunction(fn), meta.validate_arguments(args))
             except Exception as e:  # noqa: BLE001
                 results.append({'step': i, 'tool': name, 'error': f'{type(e).__name__}: {e}'})
                 if stop_on_error:
@@ -696,6 +698,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--auto-update', choices=['fixes', 'off'],
                         help='setup/update: install bug-fix (patch) releases automatically, or not (default: ask '
                              'when run interactively, else off)')
+    parser.add_argument('--auto-approve', choices=['yes', 'no'],
+                        help='setup: let Claude Code and Codex run ok-use tools without asking each time (default: '
+                             'ask when run interactively, else keep the previous choice, first time no)')
     parser.add_argument('--install', metavar='VERSION', nargs='?', const='patch',
                         help='update: install the latest patch now (or VERSION) once no agent uses ok-use')
     parser.add_argument('--user', help=argparse.SUPPRESS)
@@ -706,7 +711,7 @@ def main(argv: list[str] | None = None) -> int:
     from . import install
     if args.command == 'setup':
         return install.setup(args.port, idle, not args.no_admin, args.at_logon, args.agent, not args.keep_builtin,
-                             args.auto_update)
+                             args.auto_update, args.auto_approve)
     if args.command == 'update':
         return install.update_command(args.auto_update, args.install)
     if args.command == 'skill':
@@ -714,8 +719,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == 'stop':
         from .bridge import stop_server
-        print(stop_server())
-        return 0
+        stopped, msg = stop_server()
+        print(msg)
+        return 0 if stopped else 1
     if args.command == 'uninstall':
         return install.uninstall()
     if args.command == 'status':

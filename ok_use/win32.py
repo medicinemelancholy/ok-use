@@ -72,6 +72,9 @@ _sig(user32.PrintWindow, BOOL, HWND, HDC, UINT)
 _sig(user32.MapVirtualKeyW, UINT, UINT, UINT)
 _sig(user32.VkKeyScanW, ctypes.c_short, wintypes.WCHAR)
 _sig(user32.GetDpiForWindow, UINT, HWND)
+_sig(user32.GetParent, HWND, HWND)
+_sig(user32.GetDlgCtrlID, ctypes.c_int, HWND)
+_sig(user32.GetComboBoxInfo, BOOL, HWND, ctypes.c_void_p)
 _sig(gdi32.CreateCompatibleDC, HDC, HDC)
 _sig(gdi32.CreateCompatibleBitmap, HBITMAP, HDC, ctypes.c_int, ctypes.c_int)
 _sig(gdi32.SelectObject, HANDLE, HDC, HANDLE)
@@ -434,7 +437,7 @@ def set_edit_text(edit, text: str) -> int:
     buf = ctypes.create_unicode_buffer(text)
     ok = send(edit, WM_SETTEXT, 0, ctypes.addressof(buf))
     combo = user32.GetParent(edit)
-    if combo and 'combobox' in class_name(combo).lower():
+    if combo and is_combo(combo):
         owner = user32.GetParent(combo)
         if owner:
             cid = user32.GetDlgCtrlID(combo) & 0xFFFF
@@ -442,11 +445,27 @@ def set_edit_text(edit, text: str) -> int:
     return ok
 
 
+def _combo_class(hwnd) -> str:
+    """'combobox' or 'comboboxex32' for combo boxes (WinForms 'WindowsForms10.COMBOBOX.app...' included), else ''."""
+    cls = class_name(hwnd).lower()
+    if cls.startswith('windowsforms10.'):
+        cls = cls.split('.')[1]
+    return cls if cls in ('combobox', 'comboboxex32') else ''
+
+
+def is_combo(hwnd) -> bool:
+    return bool(_combo_class(hwnd))
+
+
 def combo_edit(combo) -> int | None:
-    """The edit box inside an editable combo box (None for a drop-down list)."""
+    """The edit box inside an editable combo box (None for a drop-down list). ComboBoxEx32 (the File name box
+    of the Open/Save As dialogs) wraps a ComboBox: its edit comes from CBEM_GETEDITCONTROL."""
+    if _combo_class(combo) == 'comboboxex32':
+        return send(combo, 0x0407) or None  # CBEM_GETEDITCONTROL (WM_USER + 7)
     info = COMBOBOXINFO()
     info.cbSize = ctypes.sizeof(COMBOBOXINFO)
-    if user32.GetComboBoxInfo(combo, ctypes.byref(info)) and info.hwndItem:
+    # a drop-down list reports the combo itself as its item window: it has no edit
+    if user32.GetComboBoxInfo(combo, ctypes.byref(info)) and info.hwndItem and int(info.hwndItem) != int(combo):
         return int(info.hwndItem)
     return None
 
@@ -658,28 +677,64 @@ def key_events(vks_down: list[int], repeat: int = 1, hold: float = 0.0):
             time.sleep(KEY_HOLD)
 
 
-TYPE_CHUNK = 1          # characters per SendInput call
-TYPE_PAUSE = 0.012      # seconds between chunks (5 ms garbled Windows 11 Notepad, 10 ms did not)
-ENTER_PAUSE = 0.04      # seconds before and after each Enter
+TYPE_PAUSE = 0.012      # paced typing: seconds between characters (5 ms garbled Windows 11 Notepad, 10 did not)
+WIDE_PAUSE = 0.05       # paced typing: after a character outside the BMP (an emoji): Notepad dropped the next ones
+MARK_PAUSE = 0.03       # paced typing: after punctuation and spaces (Notepad dropped the '1' of '!! 1' at 12 ms)
+ENTER_PAUSE = 0.04      # paced typing: seconds before and after each Enter
+SYNC_CHUNK = 4          # synced typing: characters per SendInput before waiting for the target's thread
+# Focus windows of text hosts that read a Unicode packet's character only when they get to it (the text
+# services framework): Windows 11 Notepad's editor, UWP/WinUI input sites. Faster than paced garbles there.
+PACED_CLASSES = ('richeditd2dpt', 'windows.ui.core.corewindow', 'windows.ui.input.inputsite.windowclass',
+                 'microsoft.ui.content.desktopchildsitebridge', 'inputsitewindowclass')
 
 
-def type_unicode(text: str):
-    """Type text as real input, paced. Characters go as Unicode packets (VK_PACKET). Windows 11 Notepad
-    (and other apps on the text services framework) read a packet's character only when they process it,
-    so packets sent in a burst came out as the last character repeated ("Shopping yyyyyyy"), and a real
-    Enter overtook the characters before it (lines out of order, extra blank lines). So the characters go
-    one at a time ~12 ms apart, and every Enter waits until the line before it has landed. For long text,
-    set_text or the clipboard is faster."""
-    for n, line in enumerate(text.replace('\r\n', '\n').split('\n')):
+def needs_paced_typing(focus) -> bool:
+    return bool(focus) and class_name(focus).lower() in PACED_CLASSES
+
+
+def _sync_thread(hwnd, timeout_ms: int = 250):
+    """Return once hwnd's thread is pumping messages again (WM_NULL round trip), so it has taken the input
+    sent before; a hung app costs at most the timeout."""
+    result = ULONG_PTR()
+    user32.SendMessageTimeoutW(hwnd, 0, 0, 0, 0x0002, timeout_ms, ctypes.byref(result))
+
+
+def type_unicode(text: str, focus=None, paced: bool = False):
+    """Type text as real input: Unicode packets (VK_PACKET), which keyboard layouts and IMEs leave alone
+    (real key presses went through the Chinese IME and came out as Chinese words).
+
+    An app reads a packet's character when it gets to the message, so packets far ahead of the app garble:
+    the last character repeated ("Shopping yyyyyyy"), an Enter overtaking the characters before it.
+    - Most apps (Win32, WinForms, WPF, Tk, Chromium): SYNC_CHUNK characters at a time, each batch followed
+      by a round trip to the focused window's thread, so typing runs as fast as the app takes it (~2 ms per
+      character).
+    - Text services framework hosts (`paced`, see needs_paced_typing) take input asynchronously, so no round
+      trip tells when a character landed (waiting on the text length was no faster and lost characters).
+      There one character goes every ~12 ms, about what Windows 11 Notepad needs, with longer pauses after
+      an emoji and around each Enter. For long text there, set_text or the clipboard is faster."""
+    enter = [_key_input(0x0D, False), _key_input(0x0D, True)]
+
+    def packets(ch):
+        return [k for u in _utf16(ch) for k in (_key_input(0, False, u, True), _key_input(0, True, u, True))]
+
+    text = text.replace('\r\n', '\n')
+    if not paced:
+        for i in range(0, len(text), SYNC_CHUNK):  # whole characters, so a surrogate pair is never split
+            _send_inputs([k for ch in text[i:i + SYNC_CHUNK] for k in (enter if ch == '\n' else packets(ch))])
+            if focus:
+                _sync_thread(focus)
+            else:
+                time.sleep(0.002)
+        return
+    for n, line in enumerate(text.split('\n')):
         if n:
             time.sleep(ENTER_PAUSE)
-            _send_inputs([_key_input(0x0D, False), _key_input(0x0D, True)])
+            _send_inputs(enter)
             time.sleep(ENTER_PAUSE)
-        for i in range(0, len(line), TYPE_CHUNK):  # whole characters, so a surrogate pair is never split
-            _send_inputs([k for ch in line[i:i + TYPE_CHUNK] for u in _utf16(ch)
-                          for k in (_key_input(0, False, u, True), _key_input(0, True, u, True))])
-            if i + TYPE_CHUNK < len(line):
-                time.sleep(TYPE_PAUSE)
+        for i, ch in enumerate(line):
+            _send_inputs(packets(ch))
+            if i + 1 < len(line):
+                time.sleep(WIDE_PAUSE if ord(ch) > 0xFFFF else TYPE_PAUSE if ch.isalnum() else MARK_PAUSE)
 
 
 def _utf16(ch: str) -> list[int]:

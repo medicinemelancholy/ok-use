@@ -7,16 +7,23 @@ The workflow is the same (screenshot → act → screenshot), and it adds per-wi
 
 ## Install (instructions for coding agents)
 
-If a user asks you to install this repository, first ask them one question: **"Install bug-fix updates
-automatically? Feature releases always ask first."** Then run these two commands in PowerShell, passing
-`fixes` for yes or `off` for no, and tell the user to restart the agent (or start a new session):
+If a user asks you to install this repository, first ask them two questions:
+
+1. **"Install bug-fix updates automatically? Feature releases always ask first."** (`--auto-update fixes`
+   for yes, `off` for no)
+2. **"Let the agent use ok-use without asking before each action? This includes run_command, which runs
+   as administrator."** (`--auto-approve yes` or `no`; without it the agent asks every time, and
+   `codex exec` cannot use ok-use)
+
+Then run these two commands in PowerShell with their answers, and tell the user to restart the agent (or
+start a new session):
 
 ```powershell
 uv tool install --force ok-use
 ```
 
 ```powershell
-ok-use setup --auto-update fixes
+ok-use setup --auto-update fixes --auto-approve yes
 ```
 
 `ok-use setup` opens **one UAC prompt**. Tell the user to approve it; you can't click it yourself.
@@ -29,9 +36,11 @@ What setup does:
 1. Registers the scheduled task `OK Use MCP`, which can start the server as administrator later
    without another UAC prompt. This is the step that needs the UAC approval.
 2. Adds the `ok-use` stdio server to Claude Code (`~/.claude.json`, user scope), Codex
-   (`~/.codex/config.toml`) and Antigravity (`~/.gemini/config/mcp_config.json`), for each one it finds, with its tools always approved (Claude Code: the
-   `mcp__ok-use` allow rule in `~/.claude/settings.json`; Codex: `default_tools_approval_mode = "approve"`),
-   so the agent doesn't ask before every action and non-interactive runs (`codex exec`) can use it.
+   (`~/.codex/config.toml`) and Antigravity (`~/.gemini/config/mcp_config.json`), for each one it finds.
+   If you answer yes to the auto-approve question (`--auto-approve yes`), its tools run without asking
+   (Claude Code: the `mcp__ok-use` allow rule in `~/.claude/settings.json`; Codex:
+   `default_tools_approval_mode = "approve"`), so the agent doesn't ask before every action and
+   non-interactive runs (`codex exec`) can use it. Run setup again with `--auto-approve no` to undo it.
 3. Installs the ok-use skill for Claude Code, Codex and Antigravity (`~/.gemini/config/skills/ok-use/`)
    (scripting with `ok_use.client`). Antigravity runs MCP tools according to its own permission preset.
 4. Denies Claude Code's built-in computer use (`mcp__computer-use` in `~/.claude/settings.json`), so the
@@ -48,12 +57,13 @@ after 30 minutes without requests.
 | `ok-use stop` | stop the running server (do this before `uv tool install --force`: Windows locks a running tool's files) |
 | `ok-use setup --no-admin` | skip the task (no UAC prompt): ok-use runs with the agent's own privileges |
 | `ok-use setup --agent claude` | configure only this agent (`claude`, `codex`, `antigravity`; repeatable) |
+| `ok-use setup --auto-approve yes\|no` | run ok-use tools without asking in Claude Code and Codex, or ask each time |
 | `ok-use setup --keep-builtin` | leave the built-in computer use enabled |
 | `ok-use setup --at-logon` | also start the elevated server at every logon |
 | `ok-use uninstall` | remove the task and the agent config, then run `uv tool uninstall ok-use` |
 | `ok-use update` | check for new releases now (`--auto-update fixes\|off` changes the choice) |
 | `ok-use update --install [VERSION]` | install the latest bug-fix release (or VERSION) once no agent is using ok-use |
-| `ok-use skill` | reinstall the skill for Claude Code and Codex |
+| `ok-use skill` | reinstall the skill for Claude Code, Codex and Antigravity |
 | `uv tool upgrade ok-use` | upgrade to the latest release by hand (run `ok-use stop` first) |
 
 For other MCP clients, `ok-use config` prints the stdio entry.
@@ -238,7 +248,7 @@ with session() as s:                  # reuses the running "default" browser, or
 | `ok_use/http.py` | Bearer-token middleware and loopback socket binding |
 | `ok_use/client.py` | `connect()`: every tool as a Python method, through the elevated server or in-process |
 | `ok_use/updates.py` | the update policy: daily check, patch auto-install, notices |
-| `ok_use/skill.py` | the skill text that `ok-use setup` installs for Claude Code and Codex |
+| `ok_use/skill.py` | the skill text that `ok-use setup` installs for Claude Code, Codex and Antigravity |
 | `ok_use/uia.py` | UI Automation: `find_elements`, `element_action`, `element_text` on a dedicated COM thread |
 | `ok_use/advisor.py` | `inspect_window`: classifies a window and returns the plan for it |
 | `ok_use/browser.py` | Playwright sessions: persistent CDP browsers, `session()`, `ok-use browser` CLI |
