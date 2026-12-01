@@ -12,11 +12,11 @@ Two agents were tested, each against its own computer use:
 | Codex CLI (`codex exec`, full access) | gpt-6.2-sol, medium effort | 5 per task and arm (40) |
 | Claude Code (desktop app, Code tab, auto mode) | Haiku 5.5, medium effort | 4 per task and arm (32) |
 
-ok-use 0.1.2, 2026-11-30 to 2026-12-01. The ok-use server was warm: started once and shared, as in real use. [REPRODUCE.md](REPRODUCE.md) explains how to run it again.
+ok-use 0.1.2, 2026-11-30 to 2026-12-01. The Codex ok-use runs were re-run on 2026-12-02 with an unreleased build (commit `c740c17`, see [Codex: what changed in ok-use](#codex-what-changed-in-ok-use)); the computer-use runs are unchanged. The ok-use server was warm: started once and shared, as in real use. [REPRODUCE.md](REPRODUCE.md) explains how to run it again.
 
 ## Summary
 
-- **Codex: ok-use wins.** It was 2.4x cheaper ($0.085 against $0.203 per run), 1.4x faster and used 3.2x fewer tokens. It was cheaper on every task and faster on three, and even on Notepad. It passed 19/20 runs, against 20/20 for computer use.
+- **Codex: ok-use wins.** It was 3.7x cheaper ($0.056 against $0.203 per run), 2.2x faster (53 s against 114 s) and used 5.9x fewer tokens. It was cheaper and faster on every task, and passed 20/20 runs, as did computer use. With ok-use 0.1.2 it had been 2.4x cheaper and 1.4x faster; the re-run uses a build that fixes the wasted calls found in Codex's runs.
 - **Claude Code with Haiku 5.5: computer use wins.** ok-use was 1.9x dearer ($0.112 against $0.058 per run) and 1.3x slower. It won only the order form, where it was 3.9x cheaper and 1.9x faster. It passed 15/16 runs, against 16/16.
 - **Why the results differ:** Codex followed ok-use's skill, writing scripts and reading app text instead of screenshots. Haiku never used the skill's scripts. It made one tool call per action, often with a screenshot after each, and its context grew past 100K tokens. Claude Code's computer use batches actions (`computer_batch`) and does well with Haiku.
 - **ok-use bug found:** in Notepad's Save As dialog, setting the file name with `set_text` or `set_value` changes the box, but Save still writes to the old name. Haiku hit this in most of its ok-use Notepad runs, and it caused its one failure.
@@ -28,21 +28,42 @@ ok-use 0.1.2, 2026-11-30 to 2026-12-01. The ok-use server was warm: started once
 
 | average per run | ok-use | computer use | ok-use vs computer use |
 | --- | --- | --- | --- |
-| passed | 19/20 | 20/20 | |
-| API cost | $0.0854 | $0.2032 | 2.4x cheaper |
-| time | 80 s | 114 s | 1.4x faster |
-| tokens | 291k | 928k | 3.2x fewer |
+| passed | 20/20 | 20/20 | |
+| API cost | $0.0555 | $0.2032 | 3.7x cheaper |
+| time | 53 s | 114 s | 2.2x faster |
+| tokens | 157k | 928k | 5.9x fewer |
 
 **Per task (average per run)**
 
 | task | passed: ok-use / computer use | API cost: ok-use / computer use | time: ok-use / computer use | tokens: ok-use / computer use |
 | --- | --- | --- | --- | --- |
-| T1 Notepad | 4/5 / 5/5 | $0.1021 / $0.2139 (2.1x cheaper) | 97 / 99 s (1.0x faster) | 315k / 821k (2.6x fewer) |
-| T2 Calculator | 5/5 / 5/5 | $0.0592 / $0.1075 (1.8x cheaper) | 69 / 110 s (1.6x faster) | 235k / 505k (2.1x fewer) |
-| T3 Order form | 5/5 / 5/5 | $0.1101 / $0.2424 (2.2x cheaper) | 95 / 133 s (1.4x faster) | 354k / 1,268k (3.6x fewer) |
-| T6 Click targets | 5/5 / 5/5 | $0.0703 / $0.2489 (3.5x cheaper) | 60 / 114 s (1.9x faster) | 259k / 1,119k (4.3x fewer) |
+| T1 Notepad | 5/5 / 5/5 | $0.0690 / $0.2139 (3.1x cheaper) | 58 / 99 s (1.7x faster) | 181k / 821k (4.5x fewer) |
+| T2 Calculator | 5/5 / 5/5 | $0.0572 / $0.1075 (1.9x cheaper) | 56 / 110 s (2.0x faster) | 171k / 505k (3.0x fewer) |
+| T3 Order form | 5/5 / 5/5 | $0.0454 / $0.2424 (5.3x cheaper) | 51 / 133 s (2.6x faster) | 113k / 1,268k (11.2x fewer) |
+| T6 Click targets | 5/5 / 5/5 | $0.0502 / $0.2489 (5.0x cheaper) | 45 / 114 s (2.5x faster) | 164k / 1,119k (6.8x fewer) |
 
-**Secondary: ok-use without the skill (A1)** (MCP tools only, one tool call per action; not the default install)
+### Codex: what changed in ok-use
+
+Codex's ok-use runs with 0.1.2 passed, but its transcripts showed calls spent on finding out how ok-use behaves. The build used for the re-run (commit `c740c17`) fixes each one:
+
+- **Drop-down lists (order form):** Codex expanded the Country list and hunted for the item, needing a coordinate click and a foreground fallback. The skill now says to pick the item by its text on the combo box (`element_action(select, value="Norway")`), which ok-use already did in the background.
+- **"would bring its window to the front" (Calculator, order form):** the skill now says to retry such an action with `allow_focus_change=True`, so a script no longer stops on it.
+- **Status label (order form):** `element_text` returned the label's accessible name ("Status"), not its text ("Submitted 1"), so Codex checked each submit with a screenshot. It now reads a label's own text.
+- **Calculator's mode menu:** `invoke` on its list items reported success and changed nothing. `invoke` on a list, tab or tree item without an Invoke pattern now selects it.
+- **Capped lists (Calculator):** a helper searching an unfiltered `find_elements` list (capped at 40) missed the "Eight" button. Scripts now see the truncation note, and the skill says to look elements up by name.
+- **Click targets (Tk):** `inspect_window` advised background clicks first, which Tk's canvas drops. Tk windows now get a plan with foreground clicks from the start.
+
+| average per run (Codex, ok-use) | 0.1.2 | `c740c17` |
+| --- | --- | --- |
+| passed | 19/20 | 20/20 |
+| API cost | $0.0854 | $0.0555 |
+| time | 80 s | 53 s |
+| tokens | 291k | 157k |
+| model calls | 11.3 | 6.3 |
+
+The order form gained most: 3.1x fewer tokens, 4.4 model calls instead of 12.2, and no screenshots (3.6 per run before). Click targets took 4.8 screenshots per run instead of 8.
+
+**Secondary: ok-use without the skill (A1)** (MCP tools only, one tool call per action; not the default install; run with ok-use 0.1.2, not re-run)
 
 | average per run | passed | API cost | time | tokens |
 | --- | --- | --- | --- | --- |
@@ -119,11 +140,12 @@ One run per task with the optimized ok-use (batch `main-claude-opt`, Haiku 5.5, 
   - claude-haiku-5-5: $0.10 input, $0.01 cache read, $0.125 cache write (5 minutes), $0.50 output, and 5x all of these for a call whose prompt is over 100K tokens.
 - **Run order:** shuffled per repeat. Arms are switched by turning the agent's computer use and ok-use's MCP server and skill on and off.
 - **Resolution:**
-  - Codex: the Calculator, order form and click-targets runs are a mix of 5120x2160 (`main-codex`) and 2560x1600 (`main-codex-2k`, `main-codex-fix`) runs. Its Notepad runs were all re-run at 5120x2160 (`main-codex-t1`).
+  - Codex: the Calculator, order form and click-targets runs are a mix of 5120x2160 (`main-codex`) and 2560x1600 (`main-codex-2k`, `main-codex-fix`) runs. Its Notepad runs were all re-run at 5120x2160 (`main-codex-t1`). The ok-use re-run (`main-codex-v2`, `main-codex-v2b`) was all at 5120x2160.
   - Claude Code: all runs at 5120x2160 (`main-claude`).
 - **Claude Code runs:** each run is a new Code-tab session started by the orchestrating session, in `C:\bench\work`. Computer-use runs needed the user to allow app access every time. Wall time runs from the session's first message to its last.
 - **Dropped runs:** listed with reasons in `runs/dropped/results.csv`, and each re-run.
   - Codex: 6 runs where the mouse moved while the agent worked, and one harness error (a crashed attempt left its finished targets window open).
+  - Codex ok-use re-run (`main-codex-v2`): 5 runs where other apps on the desktop (a script manager and a game automation tool) took the foreground, or the cursor moved. All 5 had passed; they were re-run in `main-codex-v2b`.
   - Claude Code, setup problems found and fixed during the batch:
     - Computer use couldn't find the test apps by name. They now get Start-menu entries named like their windows.
     - An administrator window (Clash Verge) overlapping the form was masked over it. Overlapping administrator windows are now minimized.
@@ -131,7 +153,7 @@ One run per task with the optimized ok-use (batch `main-claude-opt`, Haiku 5.5, 
     - One run's access dialog was interrupted.
   - Notepad, both agents: Windows 11 Notepad reopened the previous run's session, with unsaved text, a filled-in Replace bar and an error popup. The harness now clears Notepad's saved session before each Notepad run. All Claude Notepad runs, and Codex's ok-use and computer-use Notepad runs, were re-run.
 - **Regenerate:**
-  - `python bench/compare.py main-codex +main-codex-2k +main-codex-fix +main-codex-t1` prints the Codex tables and writes `compare.svg`.
+  - `python bench/compare.py main-codex +main-codex-2k +main-codex-fix +main-codex-t1 +main-codex-v2 +main-codex-v2b` prints the Codex tables and writes `compare.svg`. Leave out the last two batches for the ok-use 0.1.2 numbers.
   - `python bench/compare.py main-claude` does the same for Claude Code, writing `compare-claude.svg`.
   - `python bench/report.py` with the same arguments gives per-arm medians.
 

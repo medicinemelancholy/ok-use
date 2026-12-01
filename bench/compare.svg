@@ -4,20 +4,20 @@
 <text class="t" x="50" y="30" font-size="17" font-weight="600">Agent use comparison: ok-use vs computer use (Codex)</text>
 <text class="t" x="50.0" y="64" font-size="14" font-weight="600">Average API cost per run</text>
 <text class="t" x="50.0" y="101" font-size="13">ok-use</text>
-<path d="M170.0,82 H246.4 Q250.4,82 250.4,86 V106 Q250.4,110 246.4,110 H170.0 Z" fill="#2a78d6"><title>ok-use: $0.085 per run (average of 20 runs)</title></path>
-<text class="t" x="256.4" y="101" font-size="13" font-weight="600">$0.085</text>
+<path d="M170.0,82 H218.2 Q222.2,82 222.2,86 V106 Q222.2,110 218.2,110 H170.0 Z" fill="#2a78d6"><title>ok-use: $0.055 per run (average of 20 runs)</title></path>
+<text class="t" x="228.2" y="101" font-size="13" font-weight="600">$0.055</text>
 <text class="t" x="50.0" y="147" font-size="13">computer use</text>
 <path d="M170.0,128 H357.2 Q361.2,128 361.2,132 V152 Q361.2,156 357.2,156 H170.0 Z" fill="#eb6834"><title>computer use: $0.203 per run (average of 20 runs)</title></path>
 <text class="t" x="367.2" y="147" font-size="13" font-weight="600">$0.203</text>
-<text class="m" x="170.0" y="180" font-size="13">ok-use is 2.4x cheaper</text>
+<text class="m" x="170.0" y="180" font-size="13">ok-use is 3.7x cheaper</text>
 <text class="t" x="475.0" y="64" font-size="14" font-weight="600">Average time per run</text>
 <text class="t" x="475.0" y="101" font-size="13">ok-use</text>
-<path d="M595.0,82 H725.8 Q729.8,82 729.8,86 V106 Q729.8,110 725.8,110 H595.0 Z" fill="#2a78d6"><title>ok-use: 80 s per run (average of 20 runs)</title></path>
-<text class="t" x="735.8" y="101" font-size="13" font-weight="600">80 s</text>
+<path d="M595.0,82 H679.1 Q683.1,82 683.1,86 V106 Q683.1,110 679.1,110 H595.0 Z" fill="#2a78d6"><title>ok-use: 53 s per run (average of 20 runs)</title></path>
+<text class="t" x="689.1" y="101" font-size="13" font-weight="600">53 s</text>
 <text class="t" x="475.0" y="147" font-size="13">computer use</text>
 <path d="M595.0,128 H782.2 Q786.2,128 786.2,132 V152 Q786.2,156 782.2,156 H595.0 Z" fill="#eb6834"><title>computer use: 114 s per run (average of 20 runs)</title></path>
 <text class="t" x="792.2" y="147" font-size="13" font-weight="600">114 s</text>
-<text class="m" x="595.0" y="180" font-size="13">ok-use is 1.4x faster</text>
-<text class="m" x="50" y="220" font-size="11">Codex, gpt-6.2-sol medium; average of 20 runs per arm over 4 tasks, passed 19/20 (ok-use) and 20/20 (computer use). ok-use = default install (MCP tools + skill).</text>
+<text class="m" x="595.0" y="180" font-size="13">ok-use is 2.2x faster</text>
+<text class="m" x="50" y="220" font-size="11">Codex, gpt-6.2-sol medium; average of 20 runs per arm over 4 tasks, passed 20/20 (ok-use) and 20/20 (computer use). ok-use = default install (MCP tools + skill).</text>
 <text class="m" x="50" y="236" font-size="11">API cost at gpt-6.2-sol rates: $2 / $0.1 / $10 per 1M uncached input / cached input / output tokens.</text>
 </svg>
