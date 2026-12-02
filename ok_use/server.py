@@ -729,9 +729,9 @@ def main(argv: list[str] | None = None) -> int:
         print('\n'.join(install.install_skills()))
         return 0
     if args.command == 'stop':
-        from .bridge import stop_server
-        stopped, msg = stop_server()
-        print(msg)
+        from .bridge import stop_all
+        stopped, lines = stop_all()
+        print('\n'.join(lines))
         return 0 if stopped else 1
     if args.command == 'uninstall':
         return install.uninstall()

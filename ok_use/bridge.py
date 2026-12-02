@@ -62,6 +62,73 @@ def stop_server(timeout: float = 15) -> tuple[bool, str]:
     return True, f'stopped the ok-use server (pid {info["pid"]})'
 
 
+def env_processes(env: str | None = None) -> list:
+    """Processes running from ok-use's environment, other than this one and its ancestors: agents' stdio
+    bridges, scripts using ok_use.client, the Playwright driver. A venv's Scripts\\python.exe is a launcher
+    that starts the base interpreter, so the child is matched by its command line, not its exe."""
+    import os
+    import psutil
+    root = os.path.normcase(os.path.abspath(env or sys.prefix)).rstrip('\\/') + os.sep
+    me = psutil.Process()
+    skip = {me.pid} | {p.pid for p in me.parents()}
+
+    def inside(path: str | None) -> bool:
+        return bool(path) and os.path.normcase(os.path.abspath(path)).startswith(root)
+
+    found = []
+    for p in psutil.process_iter(['pid', 'exe', 'cmdline']):
+        if p.info['pid'] in skip:
+            continue
+        cmd = p.info['cmdline'] or []
+        if inside(p.info['exe']) or (cmd and inside(cmd[0])):
+            found.append(p)
+    return found
+
+
+def stop_all(timeout: float = 15, env: str | None = None) -> tuple[bool, list[str]]:
+    """`ok-use stop`: the server, then every other process running from ok-use's environment. Windows keeps a
+    running environment's files locked, so `uv tool install --force` fails with "Access is denied" while any
+    agent's bridge is alive, and leaves the tool half-removed (ok-use.exe deleted)."""
+    import psutil
+    ok, msg = stop_server(timeout)
+    lines = [msg]
+    if env is None and sys.prefix == sys.base_prefix:
+        return ok, lines  # not a virtual environment: its interpreter is shared with unrelated programs
+    procs = env_processes(env)
+    if not procs:
+        return ok, lines
+    for p in procs:
+        try:
+            p.terminate()
+        except psutil.NoSuchProcess:
+            pass
+        except psutil.AccessDenied:
+            pass  # reported below if it survives
+    gone, alive = psutil.wait_procs(procs, timeout=5)
+    for p in alive:
+        try:
+            p.kill()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+    gone2, alive = psutil.wait_procs(alive, timeout=3)
+    stopped = len(gone) + len(gone2)
+    if stopped:
+        lines.append(f'stopped {stopped} other ok-use process(es) (agents\' bridges, scripts); agents using '
+                     'ok-use reconnect when restarted')
+    for p in alive:
+        lines.append(f'could not stop pid {p.pid} ({_describe(p)}): end it as administrator, or close the '
+                     'agent that started it')
+        ok = False
+    return ok, lines
+
+
+def _describe(p) -> str:
+    try:
+        return ' '.join(p.cmdline())[:120]
+    except Exception:  # noqa: BLE001
+        return 'unknown'
+
+
 def start_server(timeout: float = START_TIMEOUT) -> dict:
     """Start the elevated server through the scheduled task and wait for it to listen."""
     from . import task
