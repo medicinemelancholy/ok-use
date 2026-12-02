@@ -705,7 +705,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--agent', action='append', choices=['claude', 'codex', 'antigravity'],
                         help='setup: configure only this agent (repeatable; default: every one found)')
     parser.add_argument('--keep-builtin', action='store_true',
-                        help='setup: do not deny the built-in computer-use tools in Claude Code')
+                        help='setup: keep the built-in computer use (Claude Code tools, Codex plugins) enabled')
     parser.add_argument('--auto-update', choices=['fixes', 'off'],
                         help='setup/update: install bug-fix (patch) releases automatically, or not (default: ask '
                              'when run interactively, else off)')

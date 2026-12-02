@@ -28,6 +28,7 @@ Install ok-use from https://github.com/ok-oldking/ok-use
 ```
 
 The agent asks you two questions and installs it. Approve the one UAC prompt, then restart the agent.
+ok-use replaces the agent's built-in computer use from then on.
 
 ## Why ok-use
 
@@ -82,8 +83,11 @@ What setup does:
    non-interactive runs (`codex exec`) can use it. Run setup again with `--auto-approve no` to undo it.
 3. Installs the ok-use skill for Claude Code, Codex and Antigravity (`~/.gemini/config/skills/ok-use/`)
    (scripting with `ok_use.client`). Antigravity runs MCP tools according to its own permission preset.
-4. Denies Claude Code's built-in computer use (`mcp__computer-use` in `~/.claude/settings.json`), so the
-   agent uses ok-use in its place.
+4. Turns off the agent's built-in computer use, so the agent uses ok-use in its place: Claude Code's
+   `mcp__computer-use` tools are denied in `~/.claude/settings.json`, and Codex's computer-use plugins
+   (`computer-use@openai-bundled`, `unified-computer-use@openai-bundled`) are set to `enabled = false` in
+   `~/.codex/config.toml`. `ok-use uninstall` turns back on what setup turned off. Antigravity has no
+   built-in computer use.
 
 After that, the agent starts `ok-use` on demand like any stdio MCP server. The stdio process is a small
 bridge: it starts the elevated server through the task, relays the agent's messages to it over
@@ -97,7 +101,7 @@ after 30 minutes without requests.
 | `ok-use setup --no-admin` | skip the task (no UAC prompt): ok-use runs with the agent's own privileges |
 | `ok-use setup --agent claude` | configure only this agent (`claude`, `codex`, `antigravity`; repeatable) |
 | `ok-use setup --auto-approve yes\|no` | run ok-use tools without asking in Claude Code and Codex, or ask each time |
-| `ok-use setup --keep-builtin` | leave the built-in computer use enabled |
+| `ok-use setup --keep-builtin` | leave the built-in computer use (Claude Code's tools, Codex's plugins) enabled |
 | `ok-use setup --at-logon` | also start the elevated server at every logon |
 | `ok-use uninstall` | remove the task and the agent config, then run `uv tool uninstall ok-use` |
 | `ok-use update` | check for new releases now (`--auto-update fixes\|off` changes the choice) |

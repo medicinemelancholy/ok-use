@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -216,9 +217,48 @@ def codex_installed() -> bool:
     return CODEX_TOML.parent.is_dir()
 
 
-def configure_codex(approve: bool = False) -> list[str]:
+# Codex's built-in computer use: bundled plugins, each a `[plugins."<name>"]` table with `enabled = true|false`
+CODEX_CU_PLUGINS = ('computer-use@openai-bundled', 'unified-computer-use@openai-bundled')
+
+
+def _codex_plugins(text: str, names, enabled: bool) -> tuple[str, list[str]]:
+    """Set `enabled` in these plugins' tables; returns the new text and the plugins whose value changed.
+    A plugin with no table is not installed and is left alone."""
+    changed = []
+    lines = text.splitlines(keepends=True)
+    want = 'true' if enabled else 'false'
+    for name in names:
+        header = f'[plugins."{name}"]'
+        try:
+            i = next(k for k, line in enumerate(lines) if line.strip() == header)
+        except StopIteration:
+            continue
+        for k in range(i + 1, len(lines)):
+            stripped = lines[k].strip()
+            if stripped.startswith('['):
+                break
+            key, eq, value = stripped.partition('=')
+            if eq and key.strip() == 'enabled':
+                if value.strip() != want:
+                    ending = lines[k][len(lines[k].rstrip('\r\n')):]
+                    lines[k] = lines[k][:len(lines[k]) - len(lines[k].lstrip())] + f'enabled = {want}' + ending
+                    changed.append(name)
+                break
+    text = ''.join(lines)
+    return text, changed
+
+
+def configure_codex(approve: bool = False, disable_builtin: bool = True) -> list[str]:
     command, args = server_entry()
     text = CODEX_TOML.read_text(encoding='utf-8') if CODEX_TOML.exists() else ''
+    turned_off = []
+    if disable_builtin:
+        # ok-use replaces it: with both, Codex splits tasks between two computer-use tools
+        text, turned_off = _codex_plugins(text, CODEX_CU_PLUGINS, False)
+        if turned_off:
+            state = settings.load()
+            state['codex_disabled_cu'] = sorted(set(state.get('codex_disabled_cu', [])) | set(turned_off))
+            settings.save(state)
     text = _strip_toml_table(text, f'mcp_servers.{NAME}').rstrip()
     block = (f'[mcp_servers.{NAME}]\ncommand = {_toml_str(command)}\n'
              f'args = [{", ".join(_toml_str(a) for a in args)}]\n'
@@ -227,9 +267,11 @@ def configure_codex(approve: bool = False) -> list[str]:
              # refuses them outright ("MCP tool call requires approval, but approval policy is never")
              + ('default_tools_approval_mode = "approve"\n' if approve else ''))
     _write_atomic(CODEX_TOML, (text + '\n\n' if text else '') + block)
-    return [f'Codex: added MCP server "{NAME}" to {CODEX_TOML}'
-            + (' (its tools run without asking)' if approve else ' (Codex asks before each call)'),
-            install_skill('codex')]
+    done = [f'Codex: added MCP server "{NAME}" to {CODEX_TOML}'
+            + (' (its tools run without asking)' if approve else ' (Codex asks before each call)')]
+    if turned_off:
+        done.append(f'Codex: turned off the built-in computer use ({", ".join(turned_off)}); ok-use replaces it')
+    return done + [install_skill('codex')]
 
 
 def unconfigure_codex() -> list[str]:
@@ -238,10 +280,31 @@ def unconfigure_codex() -> list[str]:
         return done
     text = CODEX_TOML.read_text(encoding='utf-8')
     stripped = _strip_toml_table(text, f'mcp_servers.{NAME}')
+    state = settings.load()
+    # only the plugins setup turned off: a plugin the user had off stays off
+    stripped, restored = _codex_plugins(stripped, state.pop('codex_disabled_cu', []), True)
+    settings.save(state)
     if stripped == text:
         return done
     _write_atomic(CODEX_TOML, stripped.rstrip() + '\n')
-    return [f'Codex: removed MCP server "{NAME}"'] + done
+    if restored:
+        done.insert(0, f'Codex: turned the built-in computer use back on ({", ".join(restored)})')
+    if f'[mcp_servers.{NAME}]' in text:
+        done.insert(0, f'Codex: removed MCP server "{NAME}"')
+    return done
+
+
+def _codex_cu_off() -> bool | None:
+    """Whether every installed Codex computer-use plugin is off (None: none installed)."""
+    try:
+        text = CODEX_TOML.read_text(encoding='utf-8')
+    except OSError:
+        return None
+    on, _ = _codex_plugins(text, CODEX_CU_PLUGINS, True)
+    off, _ = _codex_plugins(text, CODEX_CU_PLUGINS, False)
+    if on == off:
+        return None
+    return off == text
 
 
 # -- Antigravity ------------------------------------------------------------------------------
@@ -360,7 +423,7 @@ def setup(port: int, idle_timeout: int, admin: bool, at_logon: bool, agents: lis
     for agent in chosen:
         try:
             configure = {'claude': lambda: configure_claude(deny_builtin, approve),
-                         'codex': lambda: configure_codex(approve),
+                         'codex': lambda: configure_codex(approve, deny_builtin),
                          'antigravity': configure_antigravity}[agent]
             for line in configure():
                 _say('  ' + line)
@@ -405,7 +468,8 @@ def status() -> int:
         'tools_auto_approved': bool(settings.load().get('auto_approve', False)),
         'claude_code': {'configured': bool(claude), 'builtin_computer_use_denied': BUILTIN in deny,
                         'skill_installed': CLAUDE_SKILL.exists()},
-        'codex': {'configured': bool(codex), 'skill_installed': CODEX_SKILL.exists()},
+        'codex': {'configured': bool(codex), 'skill_installed': CODEX_SKILL.exists(),
+                  'builtin_computer_use_off': _codex_cu_off()},
         'antigravity': {'configured': NAME in _read_agy(strict=False).get('mcpServers', {}),
                         'skill_installed': AGY_SKILL.exists()},
         'update': updates.status(),
