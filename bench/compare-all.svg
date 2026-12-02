@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 250" font-family="Segoe UI, Arial, sans-serif">
+<style>.t{fill:#1f1f1e}.m{fill:#6b6a64}.s{fill:#fcfcfb}@media (prefers-color-scheme: dark){.t{fill:#f0efec}.m{fill:#c3c2b7}.s{fill:#1a1a19}}</style>
+<rect class="s" width="900" height="250" rx="8"/>
+<text class="t" x="50" y="30" font-size="17" font-weight="600">Agent use comparison: ok-use vs computer use (Codex + Claude Code)</text>
+<text class="t" x="50.0" y="64" font-size="14" font-weight="600">Average API cost per run</text>
+<text class="t" x="50.0" y="101" font-size="13">ok-use</text>
+<path d="M170.0,82 H215.0 Q219.0,82 219.0,86 V106 Q219.0,110 215.0,110 H170.0 Z" fill="#2a78d6"><title>ok-use: $0.033 per run (average of 40 runs)</title></path>
+<text class="t" x="225.0" y="101" font-size="13" font-weight="600">$0.033</text>
+<text class="t" x="50.0" y="147" font-size="13">computer use</text>
+<path d="M170.0,128 H357.2 Q361.2,128 361.2,132 V152 Q361.2,156 357.2,156 H170.0 Z" fill="#eb6834"><title>computer use: $0.131 per run (average of 36 runs)</title></path>
+<text class="t" x="367.2" y="147" font-size="13" font-weight="600">$0.131</text>
+<text class="m" x="170.0" y="180" font-size="13">ok-use is 3.9x cheaper</text>
+<text class="t" x="475.0" y="64" font-size="14" font-weight="600">Average time per run</text>
+<text class="t" x="475.0" y="101" font-size="13">ok-use</text>
+<path d="M595.0,82 H702.6 Q706.6,82 706.6,86 V106 Q706.6,110 702.6,110 H595.0 Z" fill="#2a78d6"><title>ok-use: 54 s per run (average of 40 runs)</title></path>
+<text class="t" x="712.6" y="101" font-size="13" font-weight="600">54 s</text>
+<text class="t" x="475.0" y="147" font-size="13">computer use</text>
+<path d="M595.0,128 H782.2 Q786.2,128 786.2,132 V152 Q786.2,156 782.2,156 H595.0 Z" fill="#eb6834"><title>computer use: 92 s per run (average of 36 runs)</title></path>
+<text class="t" x="792.2" y="147" font-size="13" font-weight="600">92 s</text>
+<text class="m" x="595.0" y="180" font-size="13">ok-use is 1.7x faster</text>
+<text class="m" x="50" y="220" font-size="11">Mean of Codex (gpt-6.2-sol) and Claude Code (Haiku 5.5), 4 tasks each; passed 39/40 (ok-use) and 36/36 (computer use).</text>
+<text class="m" x="50" y="236" font-size="11">API cost at each model's standard rates. Per-agent numbers: bench/RESULTS.md.</text>
+</svg>

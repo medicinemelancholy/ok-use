@@ -2,7 +2,10 @@
 chart of the average cost and time per run.
 
     python bench/compare.py main-codex +main-codex-2k +main-codex-fix    # writes compare.svg
-    python bench/compare.py main-claude                                  # writes compare-claude.svg
+    python bench/compare.py main-claude main-claude-cli    # CLI ok-use with saved Desktop computer use
+    python bench/compare.py --all main-codex +main-codex-2k -- main-claude main-claude-cli   # compare-all.svg
+
+--all averages the two agents (each agent's average per run, weighted equally) into one chart, for the README.
 
 Works for both agents: Codex batches (ok-use = A2, computer use = B, extra tools-only arm A1) and Claude Code
 batches (ok-use = CA, computer use = CB).
@@ -133,16 +136,15 @@ def tables(cells, ag):
     return '\n'.join(out), s
 
 
-def svg(s, ag, path: Path):
+def svg(s, ag, path: Path, notes: list[str] | None = None):
     """Two panels (average cost, average time per run), one bar per arm, value and ratio labelled."""
     W, H, top, row_h, label_w, gap = 900, 250, 64, 46, 120, 50
     pw = (W - 3 * gap) / 2 - label_w
-    pr = PRICES[ag['model']]
     if max(s['ok']['cost'], s['cu']['cost']) < 0.01:
         cfmt = lambda v: f'${v:.4f}'  # noqa: E731
     else:
         cfmt = lambda v: f'${v:.3f}'  # noqa: E731
-    agent_name = ag['label'].split(',')[0]
+    agent_name = ag.get('title') or ag['label'].split(',')[0]
     parts = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" font-family="Segoe UI, Arial, sans-serif">',
              '<style>.t{fill:#1f1f1e}.m{fill:#6b6a64}.s{fill:#fcfcfb}'
              '@media (prefers-color-scheme: dark){.t{fill:#f0efec}.m{fill:#c3c2b7}.s{fill:#1a1a19}}</style>',
@@ -168,20 +170,49 @@ def svg(s, ag, path: Path):
                          f'{fmt(s[r][key])}</text>')
         parts.append(f'<text class="m" x="{x0 + label_w}" y="{top + 18 + 2 * row_h + 6}" font-size="13">'
                      f'ok-use is {ratio(s["ok"][key], s["cu"][key], *words)}</text>')
-    passed = f'passed {s["ok"]["ok"]}/{s["ok"]["n"]} (ok-use) and {s["cu"]["ok"]}/{s["cu"]["n"]} (computer use)'
-    parts.append(f'<text class="m" x="{gap}" y="{H - 30}" font-size="11">{ag["label"]}; average of {s["ok"]["n"]} runs '
-                 f'per arm over 4 tasks, {passed}. ok-use = default install (MCP tools + skill).</text>')
-    rates = f'${pr["uncached"]:g} / ${pr["cached"]:g} / ${pr["output"]:g} per 1M uncached input / cached input / output tokens'
-    if pr['write'] != pr['uncached']:
-        rates += f', cache writes ${pr["write"]:g}'
-    if ag['model'] == 'claude-haiku-5-5':
-        rates += '; 5x for a call with a prompt over 100K tokens'
-    parts.append(f'<text class="m" x="{gap}" y="{H - 14}" font-size="11">API cost at {ag["model"]} rates: {rates}.</text>')
+    if notes is None:
+        passed = f'passed {s["ok"]["ok"]}/{s["ok"]["n"]} (ok-use) and {s["cu"]["ok"]}/{s["cu"]["n"]} (computer use)'
+        sample = (f'average of {s["ok"]["n"]} runs per arm over 4 tasks' if s['ok']['n'] == s['cu']['n']
+                  else 'averages over 4 tasks')
+        pr = PRICES[ag['model']]
+        rates = f'${pr["uncached"]:g} / ${pr["cached"]:g} / ${pr["output"]:g} per 1M uncached input / cached input / output tokens'
+        if pr['write'] != pr['uncached']:
+            rates += f', cache writes ${pr["write"]:g}'
+        if ag['model'] == 'claude-haiku-5-5':
+            rates += '; 5x for a call with a prompt over 100K tokens'
+        notes = [f'{ag["label"]}; {sample}, {passed}. ok-use = default install (MCP tools + skill).',
+                 f'API cost at {ag["model"]} rates: {rates}.']
+    for k, note in enumerate(notes):
+        parts.append(f'<text class="m" x="{gap}" y="{H - 30 + 16 * k}" font-size="11">{note}</text>')
     parts.append('</svg>')
     path.write_text('\n'.join(parts), encoding='utf-8')
 
 
+def combined(codex_batches, claude_batches):
+    """Both agents in one chart: each agent's average per run, then the mean of the two agents."""
+    per = {}
+    for name, batches in (('codex', codex_batches), ('claude', claude_batches)):
+        _, per[name] = tables(load(batches), AGENTS[name])
+    s = {}
+    for role in ('ok', 'cu'):
+        a, b = per['codex'][role], per['claude'][role]
+        s[role] = {'ok': a['ok'] + b['ok'], 'n': a['n'] + b['n'],
+                   **{k: (a[k] + b[k]) / 2 for k in ('cost', 'time', 'tokens')}}
+    o, c = s['ok'], s['cu']
+    notes = [f'Mean of Codex (gpt-6.2-sol) and Claude Code (Haiku 5.5), 4 tasks each; passed {o["ok"]}/{o["n"]} (ok-use) '
+             f'and {c["ok"]}/{c["n"]} (computer use).',
+             'API cost at each model\'s standard rates. Per-agent numbers: bench/RESULTS.md.']
+    svg(s, {'title': 'Codex + Claude Code'}, BENCH / 'compare-all.svg', notes)
+    for key, words in (('cost', ('cheaper', 'dearer')), ('time', ('faster', 'slower')), ('tokens', ('fewer', 'more'))):
+        print(f'{key}: ok-use {o[key]:.4g} vs computer use {c[key]:.4g}: {ratio(o[key], c[key], *words)}')
+    print(f'passed {o["ok"]}/{o["n"]} vs {c["ok"]}/{c["n"]}')
+
+
 def main():
+    if sys.argv[1:2] == ['--all']:
+        rest = sys.argv[2:]
+        i = rest.index('--')
+        return combined(rest[:i], rest[i + 1:])
     cells = load(sys.argv[1:])
     agent = 'claude' if any(a.startswith('C') for a, _ in cells) else 'codex'
     ag = AGENTS[agent]

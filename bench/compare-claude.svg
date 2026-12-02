@@ -4,20 +4,20 @@
 <text class="t" x="50" y="30" font-size="17" font-weight="600">Agent use comparison: ok-use vs computer use (Claude Code)</text>
 <text class="t" x="50.0" y="64" font-size="14" font-weight="600">Average API cost per run</text>
 <text class="t" x="50.0" y="101" font-size="13">ok-use</text>
-<path d="M170.0,82 H357.2 Q361.2,82 361.2,86 V106 Q361.2,110 357.2,110 H170.0 Z" fill="#2a78d6"><title>ok-use: $0.112 per run (average of 16 runs)</title></path>
-<text class="t" x="367.2" y="101" font-size="13" font-weight="600">$0.112</text>
+<path d="M170.0,82 H203.8 Q207.8,82 207.8,86 V106 Q207.8,110 203.8,110 H170.0 Z" fill="#2a78d6"><title>ok-use: $0.011 per run (average of 20 runs)</title></path>
+<text class="t" x="213.8" y="101" font-size="13" font-weight="600">$0.011</text>
 <text class="t" x="50.0" y="147" font-size="13">computer use</text>
-<path d="M170.0,128 H264.7 Q268.7,128 268.7,132 V152 Q268.7,156 264.7,156 H170.0 Z" fill="#eb6834"><title>computer use: $0.058 per run (average of 16 runs)</title></path>
-<text class="t" x="274.7" y="147" font-size="13" font-weight="600">$0.058</text>
-<text class="m" x="170.0" y="180" font-size="13">ok-use is 1.9x dearer</text>
+<path d="M170.0,128 H357.2 Q361.2,128 361.2,132 V152 Q361.2,156 357.2,156 H170.0 Z" fill="#eb6834"><title>computer use: $0.058 per run (average of 16 runs)</title></path>
+<text class="t" x="367.2" y="147" font-size="13" font-weight="600">$0.058</text>
+<text class="m" x="170.0" y="180" font-size="13">ok-use is 5.1x cheaper</text>
 <text class="t" x="475.0" y="64" font-size="14" font-weight="600">Average time per run</text>
 <text class="t" x="475.0" y="101" font-size="13">ok-use</text>
-<path d="M595.0,82 H782.2 Q786.2,82 786.2,86 V106 Q786.2,110 782.2,110 H595.0 Z" fill="#2a78d6"><title>ok-use: 92 s per run (average of 16 runs)</title></path>
-<text class="t" x="792.2" y="101" font-size="13" font-weight="600">92 s</text>
+<path d="M595.0,82 H740.3 Q744.3,82 744.3,86 V106 Q744.3,110 740.3,110 H595.0 Z" fill="#2a78d6"><title>ok-use: 55 s per run (average of 20 runs)</title></path>
+<text class="t" x="750.3" y="101" font-size="13" font-weight="600">55 s</text>
 <text class="t" x="475.0" y="147" font-size="13">computer use</text>
-<path d="M595.0,128 H737.8 Q741.8,128 741.8,132 V152 Q741.8,156 737.8,156 H595.0 Z" fill="#eb6834"><title>computer use: 71 s per run (average of 16 runs)</title></path>
-<text class="t" x="747.8" y="147" font-size="13" font-weight="600">71 s</text>
-<text class="m" x="595.0" y="180" font-size="13">ok-use is 1.3x slower</text>
-<text class="m" x="50" y="220" font-size="11">Claude Code, Haiku 5.5 medium; average of 16 runs per arm over 4 tasks, passed 15/16 (ok-use) and 16/16 (computer use). ok-use = default install (MCP tools + skill).</text>
+<path d="M595.0,128 H782.2 Q786.2,128 786.2,132 V152 Q786.2,156 782.2,156 H595.0 Z" fill="#eb6834"><title>computer use: 71 s per run (average of 16 runs)</title></path>
+<text class="t" x="792.2" y="147" font-size="13" font-weight="600">71 s</text>
+<text class="m" x="595.0" y="180" font-size="13">ok-use is 1.3x faster</text>
+<text class="m" x="50" y="220" font-size="11">Claude Code, Haiku 5.5 medium; averages over 4 tasks, passed 19/20 (ok-use) and 16/16 (computer use). ok-use = default install (MCP tools + skill).</text>
 <text class="m" x="50" y="236" font-size="11">API cost at claude-haiku-5-5 rates: $0.1 / $0.01 / $0.5 per 1M uncached input / cached input / output tokens, cache writes $0.125; 5x for a call with a prompt over 100K tokens.</text>
 </svg>

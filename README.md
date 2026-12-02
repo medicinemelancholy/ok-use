@@ -1,9 +1,61 @@
+<div align="center">
+
 # ok-use
 
-An MCP server that gives a coding agent (Claude Code, Codex, …) computer use on Windows. It replaces
-the built-in computer-use tool with one that works on **any app**, without per-app permission tiers.
-The workflow is the same (screenshot → act → screenshot), and it adds per-window **background** control
-(the user keeps their mouse and keyboard) and an **elevated (admin)** mode.
+**Computer use for Windows that works in the background, and on admin (UAC) apps.**
+
+Your coding agent drives any Windows app, elevated ones included, while you keep your mouse and keyboard.
+
+[![PyPI](https://img.shields.io/pypi/v/ok-use?color=2a78d6)](https://pypi.org/project/ok-use/)
+[![Python](https://img.shields.io/pypi/pyversions/ok-use?color=2a78d6)](https://pypi.org/project/ok-use/)
+![Windows](https://img.shields.io/badge/platform-Windows-2a78d6)
+[![MCP](https://img.shields.io/badge/MCP-server-2a78d6)](https://modelcontextprotocol.io)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-2a78d6)](LICENSE)
+
+Works with **Claude Code** · **Codex** · **Antigravity** · any MCP client
+
+</div>
+
+ok-use is an MCP server that replaces your agent's built-in computer use on Windows. Agents read and
+operate apps through their accessibility tree in place of screenshots wherever they can, so tasks take
+fewer tokens, fewer model calls and less time.
+
+## Quick start
+
+Paste this into Claude Code, Codex or another coding agent:
+
+```text
+Install ok-use from https://github.com/ok-oldking/ok-use
+```
+
+The agent asks you two questions (automatic bug-fix updates, and whether it may use ok-use without asking
+each time), installs it, and runs setup. Approve the one UAC prompt, then restart the agent.
+
+## Cheaper and faster than built-in computer use
+
+Codex and Claude Code each did the same four desktop tasks two ways: with ok-use, and with their own
+built-in computer use. The tasks were Notepad, Calculator, a WinForms order form and a Tk click-target app.
+Averaged over both agents:
+
+![ok-use is 3.9x cheaper and 1.7x faster than built-in computer use](https://raw.githubusercontent.com/ok-oldking/ok-use/main/bench/compare-all.svg)
+
+ok-use passed 39 of 40 runs and computer use 36 of 36. Per-agent and per-task numbers, the method and the
+caveats are in [bench/RESULTS.md](bench/RESULTS.md).
+
+## Why ok-use
+
+- **Works in the background.** It controls a window even while it's covered. Your cursor, focus and
+  keyboard stay yours.
+- **Works on admin (UAC) apps.** Windows blocks normal programs from controlling elevated windows. ok-use's
+  elevated server, approved once with UAC, drives them, and runs admin commands.
+- **Text before screenshots.** It reads and acts through the accessibility tree: a button costs tens of
+  tokens, where a screenshot costs 1,500-2,500.
+- **Any app.** Win32, WinForms, WPF, WinUI, Office, Electron, browsers and games, with no per-app
+  permission tiers. It uses screenshots and clicks where there's no tree.
+- **Fewer round trips.** `batch` runs a sequence of actions in one call, and a skill teaches agents to
+  script longer sequences in Python.
+- **Web automation built in.** ok-use comes with Playwright and keeps a browser session that persists
+  between scripts.
 
 ## Install (instructions for coding agents)
 
@@ -54,7 +106,7 @@ after 30 minutes without requests.
 | Command | |
 | --- | --- |
 | `ok-use status` | what is installed and running |
-| `ok-use stop` | stop the running server (do this before `uv tool install --force`: Windows locks a running tool's files) |
+| `ok-use stop` | stop the running server and every other process running from ok-use's environment, such as agents' bridges and scripts (do this before `uv tool install --force`: Windows locks a running tool's files). Agents get ok-use back when restarted |
 | `ok-use setup --no-admin` | skip the task (no UAC prompt): ok-use runs with the agent's own privileges |
 | `ok-use setup --agent claude` | configure only this agent (`claude`, `codex`, `antigravity`; repeatable) |
 | `ok-use setup --auto-approve yes\|no` | run ok-use tools without asking in Claude Code and Codex, or ask each time |
@@ -81,7 +133,7 @@ Users stay on the version they installed. ok-use never upgrades itself to a new 
 - The check runs at most once a day, in the background when an agent starts ok-use. It reads PyPI and
   [`updates.json`](updates.json) in this repository.
 - The skill follows the installed version: after an upgrade, the next agent start rewrites it.
-- Pin a version to opt out of everything: `uv tool install --force ok-use==0.1.1`.
+- Pin a version to opt out of everything: `uv tool install --force ok-use==1.0.0`.
 - Development checkouts (`uv pip install -e .`) never update themselves.
 
 **Maintainers:** follow semantic versioning. Release fixes only as patches and anything that changes tools or

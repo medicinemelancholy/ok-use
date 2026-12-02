@@ -5,22 +5,22 @@ The same agent did four Windows desktop tasks two ways:
 - **ok-use:** the default install, ok-use's MCP tools plus its skill (`ok-use setup` installs both).
 - **computer use:** the agent's own built-in computer use, with ok-use turned off.
 
-Two agents were tested, each against its own computer use:
+Two agents were tested with their respective built-in computer-use baselines.
 
 | Agent | Model | Runs |
 | --- | --- | --- |
 | Codex CLI (`codex exec`, full access) | gpt-6.2-sol, medium effort | 5 per task and arm (40) |
-| Claude Code (desktop app, Code tab, auto mode) | Haiku 5.5, medium effort | 4 per task and arm (32) |
+| Claude Code CLI (`claude --print`, auto mode) | Haiku 5.5, medium effort | 5 ok-use runs per task (20) |
+| Claude Code Desktop (Code tab, auto mode) | Haiku 5.5, medium effort | 4 per task and arm in the original batch (32) |
 
-ok-use 0.1.2, 2026-11-30 to 2026-12-01. The Codex ok-use runs were re-run on 2026-12-02 with an unreleased build (commit `c740c17`, see [Codex: what changed in ok-use](#codex-what-changed-in-ok-use)); the computer-use runs are unchanged. The ok-use server was warm: started once and shared, as in real use. [REPRODUCE.md](REPRODUCE.md) explains how to run it again.
+The original runs used ok-use 0.1.2 from 2026-11-30 to 2026-12-01. Both CLI ok-use batches use the build from commit `c740c17` on 2026-12-02, unreleased at the time and released as ok-use 1.0.0 and share a warm ok-use server. The comparison uses the saved computer-use runs. [REPRODUCE.md](REPRODUCE.md) describes the benchmark setup.
 
 ## Summary
 
+- **Both agents averaged** (the README chart, [compare-all.svg](compare-all.svg)): ok-use was 3.9x cheaper ($0.033 against $0.131 per run) and 1.7x faster (54 s against 92 s), passing 39/40 runs against 36/36. Each agent's average per run counts equally.
 - **Codex: ok-use wins.** It was 3.7x cheaper ($0.056 against $0.203 per run), 2.2x faster (53 s against 114 s) and used 5.9x fewer tokens. It was cheaper and faster on every task, and passed 20/20 runs, as did computer use. With ok-use 0.1.2 it had been 2.4x cheaper and 1.4x faster; the re-run uses a build that fixes the wasted calls found in Codex's runs.
-- **Claude Code with Haiku 5.5: computer use wins.** ok-use was 1.9x dearer ($0.112 against $0.058 per run) and 1.3x slower. It won only the order form, where it was 3.9x cheaper and 1.9x faster. It passed 15/16 runs, against 16/16.
-- **Why the results differ:** Codex followed ok-use's skill, writing scripts and reading app text instead of screenshots. Haiku never used the skill's scripts. It made one tool call per action, often with a screenshot after each, and its context grew past 100K tokens. Claude Code's computer use batches actions (`computer_batch`) and does well with Haiku.
-- **ok-use bug found:** in Notepad's Save As dialog, setting the file name with `set_text` or `set_value` changes the box, but Save still writes to the old name. Haiku hit this in most of its ok-use Notepad runs, and it caused its one failure.
-- **After optimizing ok-use for this (unreleased build, one run per task): ok-use wins with Haiku too.** It averaged $0.025 and 52 s per run, against $0.058 and 71 s for computer use, and passed all 4 runs. See [Claude Code after optimizing ok-use](#claude-code-after-optimizing-ok-use).
+- **Claude Code CLI with Haiku 5.5.** ok-use passed 19/20 and averaged $0.0115 in estimated API cost and 55 s per run. The saved Desktop computer-use runs passed 16/16 and averaged $0.0580 and 71 s. Click targets was the only slower task for ok-use in this comparison.
+- **Original Claude Desktop runs.** ok-use 0.1.2 passed 15/16 and averaged $0.112 and 92 s. A Save As bug caused the Notepad failure. The subsequent [four-run Desktop pilot](#claude-code-after-optimizing-ok-use) passed 4/4 after the first round of optimizations.
 
 ## Codex (gpt-6.2-sol, medium)
 
@@ -71,9 +71,41 @@ The order form gained most: 3.1x fewer tokens, 4.4 model calls instead of 12.2, 
 
 The tools-only arm (ok-use's MCP tools without the skill, A1) wasn't re-run on Notepad. Its Notepad runs started from the previous run's Notepad session (see Method), so its numbers are only a rough guide.
 
-## Claude Code (Haiku 5.5, medium)
+## Claude Code CLI (Haiku 5.5, medium)
 
-![Claude Code: average API cost and time per run](compare-claude.svg)
+Batch `main-claude-cli` follows the task order and five repeat seeds in `main-codex-v2`. The reference is the 16 saved built-in computer-use runs from the Claude Desktop batch `main-claude`.
+
+![Claude Code CLI ok-use and saved Desktop computer use, average API cost and time per run](compare-claude.svg)
+
+| Average per run | ok-use CLI | Saved Desktop computer use | Relative result |
+| --- | --- | --- | --- |
+| Passed | 19/20 | 16/16 | |
+| Estimated API cost | $0.0115 | $0.0580 | 80% lower |
+| Time | 55.3 s | 70.8 s | 22% lower |
+| Tokens | 690k | 1,523k | 55% fewer |
+
+| Task | Passed, CLI / Desktop | Estimated API cost, CLI / Desktop | Mean time, CLI / Desktop | Tokens, CLI / Desktop |
+| --- | --- | --- | --- | --- |
+| T1 Notepad | 5/5 / 4/4 | $0.0112 / $0.0506 | 46.8 / 64.9 s | 736k / 1,197k |
+| T2 Calculator | 4/5 / 4/4 | $0.0124 / $0.0724 | 59.3 / 72.5 s | 706k / 1,709k |
+| T3 Order form | 5/5 / 4/4 | $0.0085 / $0.0771 | 36.4 / 97.5 s | 475k / 2,052k |
+| T6 Click targets | 5/5 / 4/4 | $0.0138 / $0.0319 | 78.6 / 48.2 s | 842k / 1,136k |
+
+- **Notepad:** all five saves verified. Haiku hit at least one background menu invocation error in every run and recovered each time.
+- **Calculator:** Haiku used four or five batches in every run. The failed run printed the four expected values, then appended a second set of labeled explanations. The verifier used the later lines and scored it 0/4. The result is included as scored.
+- **Order form:** all 15 submissions verified without screenshots. Haiku still averaged 23.6 individual element actions per run, so batching each submission is an opportunity to reduce calls.
+- **Click targets:** all five runs finished. Haiku averaged 20.6 images and used no batches. Runs took 45–156 s, with window-focus changes during the slowest run. Batching predictable clicks within each round is the clearest speed opportunity.
+
+### Matched ok-use CLI runs
+
+Both agents ran the same four tasks with five repeats each. This table includes process startup for both CLIs. Each estimate uses the respective model's API rates.
+
+| Agent | Passed | Mean process time | Model calls per run | Tokens per run | Estimated API cost per run |
+| --- | --- | --- | --- | --- | --- |
+| Claude Code CLI, Haiku 5.5 medium | 19/20 | 58.8 s | 17.6 | 690k | $0.0115 |
+| Codex CLI, gpt-6.2-sol medium | 20/20 | 52.5 s | 6.3 | 157k | $0.0555 |
+
+## Claude Code Desktop (original 0.1.2 runs)
 
 | average per run | ok-use | computer use | ok-use vs computer use |
 | --- | --- | --- | --- |
@@ -134,15 +166,15 @@ One run per task with the optimized ok-use (batch `main-claude-opt`, Haiku 5.5, 
   - T2: four Calculator results, including Scientific mode and the Length converter.
   - T3: submit three orders through a WinForms order form.
   - T6: click 15 numbered targets in order, over 3 rounds.
-- **Checking:** each run is checked against the app's real end state: the saved file, the submitted orders, the click log, or the converter's display.
+- **Checking:** the harness verifies Notepad's saved file, the submitted orders, and the click log. Calculator scores the four labeled answer lines and records the converter's display when available.
 - **API cost:** standard rates per million tokens. Prices are from third-party price lists and the Claude API reference, not checked against the providers' own pages.
   - gpt-6.2-sol: $2.00 uncached input, $0.10 cached input, $10.00 output. Codex's logs don't report cache writes, so they're priced as input.
   - claude-haiku-5-5: $0.10 input, $0.01 cache read, $0.125 cache write (5 minutes), $0.50 output, and 5x all of these for a call whose prompt is over 100K tokens.
 - **Run order:** shuffled per repeat. Arms are switched by turning the agent's computer use and ok-use's MCP server and skill on and off.
 - **Resolution:**
   - Codex: the Calculator, order form and click-targets runs are a mix of 5120x2160 (`main-codex`) and 2560x1600 (`main-codex-2k`, `main-codex-fix`) runs. Its Notepad runs were all re-run at 5120x2160 (`main-codex-t1`). The ok-use re-run (`main-codex-v2`, `main-codex-v2b`) was all at 5120x2160.
-  - Claude Code: all runs at 5120x2160 (`main-claude`).
-- **Claude Code runs:** each run is a new Code-tab session started by the orchestrating session, in `C:\bench\work`. Computer-use runs needed the user to allow app access every time. Wall time runs from the session's first message to its last.
+  - Claude Code CLI ran at 2560x1600. The saved Claude Desktop baseline ran at 5120x2160.
+- **Claude Code runs:** each CLI run used a fresh Claude Code 2.1.330 process in `C:\bench\work`, with auto permission mode, the ok-use skill, and a strict MCP configuration exposing only ok-use. The saved baseline used fresh Desktop Code-tab sessions, each with its own app-access grant. The Claude comparison measures first user message to last assistant message. For CLI-to-CLI comparisons, elapsed process time includes startup for both agents.
 - **Dropped runs:** listed with reasons in `runs/dropped/results.csv`, and each re-run.
   - Codex: 6 runs where the mouse moved while the agent worked, and one harness error (a crashed attempt left its finished targets window open).
   - Codex ok-use re-run (`main-codex-v2`): 5 runs where other apps on the desktop (a script manager and a game automation tool) took the foreground, or the cursor moved. All 5 had passed; they were re-run in `main-codex-v2b`.
@@ -154,7 +186,8 @@ One run per task with the optimized ok-use (batch `main-claude-opt`, Haiku 5.5, 
   - Notepad, both agents: Windows 11 Notepad reopened the previous run's session, with unsaved text, a filled-in Replace bar and an error popup. The harness now clears Notepad's saved session before each Notepad run. All Claude Notepad runs, and Codex's ok-use and computer-use Notepad runs, were re-run.
 - **Regenerate:**
   - `python bench/compare.py main-codex +main-codex-2k +main-codex-fix +main-codex-t1 +main-codex-v2 +main-codex-v2b` prints the Codex tables and writes `compare.svg`. Leave out the last two batches for the ok-use 0.1.2 numbers.
-  - `python bench/compare.py main-claude` does the same for Claude Code, writing `compare-claude.svg`.
+  - `python bench/compare.py main-claude main-claude-cli` prints the Claude tables and writes `compare-claude.svg`. The second batch supplies the CLI ok-use rows, and the first supplies the saved Desktop computer-use rows.
+  - `python bench/compare.py --all main-codex +main-codex-2k +main-codex-fix +main-codex-t1 +main-codex-v2 +main-codex-v2b -- main-claude main-claude-cli` writes `compare-all.svg`, the mean of the two agents, for the README.
   - `python bench/report.py` with the same arguments gives per-arm medians.
 
 In the raw data:
