@@ -2,9 +2,7 @@
 
 # ok-use
 
-**Computer use for Windows that works in the background, and on admin (UAC) apps.**
-
-Your coding agent drives any Windows app, elevated ones included, while you keep your mouse and keyboard.
+**Windows computer use for coding agents: 3.9x cheaper, 1.7x faster, and it controls admin (UAC) windows.**
 
 [![PyPI](https://img.shields.io/pypi/v/ok-use?color=2a78d6)](https://pypi.org/project/ok-use/)
 [![Python](https://img.shields.io/pypi/pyversions/ok-use?color=2a78d6)](https://pypi.org/project/ok-use/)
@@ -12,13 +10,14 @@ Your coding agent drives any Windows app, elevated ones included, while you keep
 [![MCP](https://img.shields.io/badge/MCP-server-2a78d6)](https://modelcontextprotocol.io)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-2a78d6)](LICENSE)
 
-Works with **Claude Code** · **Codex** · **Antigravity** · any MCP client
-
 </div>
 
-ok-use is an MCP server that replaces your agent's built-in computer use on Windows. Agents read and
-operate apps through their accessibility tree in place of screenshots wherever they can, so tasks take
-fewer tokens, fewer model calls and less time.
+## Cheaper and faster than built-in computer use
+
+![ok-use is 3.9x cheaper and 1.7x faster than built-in computer use](https://raw.githubusercontent.com/ok-oldking/ok-use/main/bench/compare-all.svg)
+
+Codex and Claude Code each did four desktop tasks with ok-use and with their own computer use. ok-use
+passed 39/40 runs, computer use 36/36. Details: [bench/RESULTS.md](bench/RESULTS.md).
 
 ## Quick start
 
@@ -28,19 +27,7 @@ Paste this into Claude Code, Codex or another coding agent:
 Install ok-use from https://github.com/ok-oldking/ok-use
 ```
 
-The agent asks you two questions (automatic bug-fix updates, and whether it may use ok-use without asking
-each time), installs it, and runs setup. Approve the one UAC prompt, then restart the agent.
-
-## Cheaper and faster than built-in computer use
-
-Codex and Claude Code each did the same four desktop tasks two ways: with ok-use, and with their own
-built-in computer use. The tasks were Notepad, Calculator, a WinForms order form and a Tk click-target app.
-Averaged over both agents:
-
-![ok-use is 3.9x cheaper and 1.7x faster than built-in computer use](https://raw.githubusercontent.com/ok-oldking/ok-use/main/bench/compare-all.svg)
-
-ok-use passed 39 of 40 runs and computer use 36 of 36. Per-agent and per-task numbers, the method and the
-caveats are in [bench/RESULTS.md](bench/RESULTS.md).
+The agent asks you two questions and installs it. Approve the one UAC prompt, then restart the agent.
 
 ## Why ok-use
 
