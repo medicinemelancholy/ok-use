@@ -10,6 +10,7 @@ Two targets:
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import io
 import math
@@ -22,7 +23,7 @@ import psutil
 from . import win32 as w
 
 MAX_PIXELS = 1_150_000
-MODES = ('auto', 'background', 'foreground')
+MODES = ('auto', 'background', 'background_activate', 'foreground')
 INTEGRITY_RANK = {'untrusted': 0, 'low': 1, 'medium': 2, 'medium+': 2, 'high': 3, 'system': 4, 'protected': 5}
 
 
@@ -121,8 +122,8 @@ class Desktop:
             raise ValueError(f'mode must be one of {MODES}')
         if mode == 'auto':
             return 'background' if hwnd else 'foreground'
-        if mode == 'background' and not hwnd:
-            raise ValueError('background mode needs a window')
+        if mode in ('background', 'background_activate') and not hwnd:
+            raise ValueError(f'{mode} mode needs a window')
         return mode
 
     def _frame(self, hwnd: int) -> Frame:
@@ -170,6 +171,46 @@ class Desktop:
         if hwnd and not w.focus_window(hwnd):
             raise w.WinError(f'could not bring window {hwnd} to the foreground; try mode="background" or '
                              'window_action(action="focus")')
+
+    @contextlib.contextmanager
+    def _bg_activate(self, hwnd: int, sync_target: int, cursor_point: tuple[int, int] | None = None):
+        """Temporarily send WM_ACTIVATE(WA_ACTIVE) and optionally place the cursor without stealing foreground."""
+        root_hwnd = w.user32.GetAncestor(hwnd, w.GA_ROOT) or hwnd
+        bg = w.foreground_window() != root_hwnd
+        saved_pos = w.cursor_pos() if cursor_point is not None else None
+        last_target = [cursor_point[0], cursor_point[1]] if cursor_point is not None else None
+
+        def move_cursor(nx: int, ny: int):
+            if last_target is not None:
+                last_target[0], last_target[1] = nx, ny
+            w.set_cursor_pos(nx, ny)
+
+        activated = False
+        try:
+            if bg:
+                _post(root_hwnd, w.WM_ACTIVATE, w.WA_ACTIVE, 0)
+                activated = True
+            if cursor_point is not None:
+                move_cursor(cursor_point[0], cursor_point[1])
+                time.sleep(0.005)
+            yield move_cursor
+        finally:
+            try:
+                w._sync_thread(sync_target)
+            except Exception:
+                pass
+            if activated:
+                try:
+                    _post(root_hwnd, w.WM_ACTIVATE, w.WA_INACTIVE, 0)
+                except Exception:
+                    pass
+            if saved_pos is not None and last_target is not None:
+                try:
+                    cur = w.cursor_pos()
+                    if abs(cur[0] - last_target[0]) <= 2 and abs(cur[1] - last_target[1]) <= 2:
+                        w.set_cursor_pos(*saved_pos)
+                except Exception:
+                    pass
 
     # -- screenshots ----------------------------------------------------------------
     def screenshot(self, window=None, monitor: int | None = None, max_size: int = 1568, fmt: str = 'png',
@@ -259,6 +300,25 @@ class Desktop:
                 time.sleep(0.05)  # posted input is async; let focus changes land before the next action
                 return {'mode': mode, 'hwnd': hwnd, 'control': target, 'control_class': w.class_name(target),
                         'client_point': [cx, cy]}
+            if mode == 'background_activate':
+                if x is None or y is None:
+                    raise ValueError('background_activate clicks need x and y')
+                cx, cy = self._client_point(hwnd, x, y)
+                target, tx, ty = self._child_at(hwnd, cx, cy)
+                sx, sy = self._screen_point(hwnd, x, y)
+                down, up, dbl, mk = w.BUTTON_MSGS[button]
+                mk |= (0x4 if 0x10 in mods else 0) | (0x8 if 0x11 in mods else 0)
+                lp = w.make_lparam(tx, ty)
+                with self._bg_activate(hwnd, target, cursor_point=(sx, sy)):
+                    _post(target, w.WM_MOUSEMOVE, 0, lp)
+                    for i in range(clicks):
+                        _post(target, dbl if i % 2 == 1 else down, mk, lp)
+                        time.sleep(w.KEY_HOLD if clicks == 1 else 0.03)
+                        _post(target, up, mk & ~w.BUTTON_MSGS[button][3], lp)
+                        if i + 1 < clicks:
+                            time.sleep(0.04)
+                return {'mode': mode, 'hwnd': hwnd, 'control': target, 'control_class': w.class_name(target),
+                        'client_point': [cx, cy]}
             self._prepare_foreground(hwnd)
             if x is not None and y is not None:
                 _move_and_hover(*self._screen_point(hwnd, x, y))
@@ -284,6 +344,7 @@ class Desktop:
         mode = self._mode(hwnd, mode)
         with self.lock:
             if mode == 'background':
+                self._check_held_mode(hwnd, mode)
                 cx, cy = self._client_point(hwnd, x, y)
                 held = self.held.get(hwnd)
                 if held:  # a button is down: keep moving inside the control that got the press
@@ -293,6 +354,20 @@ class Desktop:
                 target, tx, ty = self._child_at(hwnd, cx, cy)
                 _post(target, w.WM_MOUSEMOVE, 0, w.make_lparam(tx, ty))
                 return {'mode': mode, 'control': target}
+            if mode == 'background_activate':
+                self._check_held_mode(hwnd, mode)
+                cx, cy = self._client_point(hwnd, x, y)
+                sx, sy = self._screen_point(hwnd, x, y)
+                held = self.held.get(hwnd)
+                if held:
+                    target, dx, dy = held['control'], held['dx'], held['dy']
+                    with self._bg_activate(hwnd, target, cursor_point=(sx, sy)):
+                        _post(target, w.WM_MOUSEMOVE, self._held_mk(hwnd), w.make_lparam(cx + dx, cy + dy))
+                    return {'mode': mode, 'control': target, 'buttons_down': sorted(held['buttons'])}
+                target, tx, ty = self._child_at(hwnd, cx, cy)
+                with self._bg_activate(hwnd, target, cursor_point=(sx, sy)):
+                    _post(target, w.WM_MOUSEMOVE, 0, w.make_lparam(tx, ty))
+                return {'mode': mode, 'control': target}
             self._prepare_foreground(hwnd)
             sx, sy = self._screen_point(hwnd, x, y)
             if self.held.get(0):  # dragging with real input: glide so the app sees the motion
@@ -300,6 +375,11 @@ class Desktop:
             else:
                 w.mouse_move(sx, sy)
             return {'mode': mode, 'screen_point': [sx, sy]}
+
+    def _check_held_mode(self, hwnd: int, mode: str):
+        held = self.held.get(hwnd)
+        if held and held.get('mode', 'background') != mode:
+            raise ValueError(f'cannot mix {mode!r} with active {held.get("mode")!r} button hold')
 
     def _held_mk(self, key: int) -> int:
         held = self.held.get(key)
@@ -316,12 +396,14 @@ class Desktop:
             if mode == 'background':
                 if x is None or y is None:
                     raise ValueError('background mouse_down/up need x and y')
+                self._check_held_mode(hwnd, mode)
                 cx, cy = self._client_point(hwnd, x, y)
                 held = self.held.get(hwnd)
                 if action == 'down':
                     if not held:
                         target, tx, ty = self._child_at(hwnd, cx, cy)
-                        held = self.held[hwnd] = {'control': target, 'dx': tx - cx, 'dy': ty - cy, 'buttons': set()}
+                        held = self.held[hwnd] = {'control': target, 'dx': tx - cx, 'dy': ty - cy,
+                                                  'buttons': set(), 'mode': mode}
                     held['buttons'].add(button)
                     target, lp = held['control'], w.make_lparam(cx + held['dx'], cy + held['dy'])
                     _post(target, w.WM_MOUSEMOVE, self._held_mk(hwnd) & ~flag, lp)
@@ -337,6 +419,43 @@ class Desktop:
                     else:
                         target, tx, ty = self._child_at(hwnd, cx, cy)
                         _post(target, up_msg, 0, w.make_lparam(tx, ty))
+                return {'mode': mode, 'control': target}
+            if mode == 'background_activate':
+                if x is None or y is None:
+                    raise ValueError('background_activate mouse_down/up need x and y')
+                self._check_held_mode(hwnd, mode)
+                cx, cy = self._client_point(hwnd, x, y)
+                sx, sy = self._screen_point(hwnd, x, y)
+                held = self.held.get(hwnd)
+                if action == 'down':
+                    if not held:
+                        target, tx, ty = self._child_at(hwnd, cx, cy)
+                        dx, dy = tx - cx, ty - cy
+                    else:
+                        target, dx, dy = held['control'], held['dx'], held['dy']
+                    lp = w.make_lparam(cx + dx, cy + dy)
+                    mk_before = self._held_mk(hwnd) & ~flag
+                    mk_after = mk_before | flag
+                    with self._bg_activate(hwnd, target, cursor_point=(sx, sy)):
+                        _post(target, w.WM_MOUSEMOVE, mk_before, lp)
+                        _post(target, down_msg, mk_after, lp)
+                    if not held:
+                        held = self.held[hwnd] = {'control': target, 'dx': dx, 'dy': dy,
+                                                  'buttons': set(), 'mode': mode}
+                    held['buttons'].add(button)
+                else:
+                    if held:
+                        held['buttons'].discard(button)
+                        target, lp = held['control'], w.make_lparam(cx + held['dx'], cy + held['dy'])
+                        with self._bg_activate(hwnd, target, cursor_point=(sx, sy)):
+                            _post(target, w.WM_MOUSEMOVE, self._held_mk(hwnd) | flag, lp)
+                            _post(target, up_msg, self._held_mk(hwnd), lp)
+                        if not held['buttons']:
+                            del self.held[hwnd]
+                    else:
+                        target, tx, ty = self._child_at(hwnd, cx, cy)
+                        with self._bg_activate(hwnd, target, cursor_point=(sx, sy)):
+                            _post(target, up_msg, 0, w.make_lparam(tx, ty))
                 return {'mode': mode, 'control': target}
             self._prepare_foreground(hwnd)
             if x is not None and y is not None:
@@ -402,6 +521,34 @@ class Desktop:
                 time.sleep(0.05)
                 return {'mode': mode, 'control': target, 'control_class': w.class_name(target),
                         'from': list(p0), 'to': list(p1)}
+            if mode == 'background_activate':
+                p0 = self._client_point(hwnd, start_x, start_y)
+                p1 = self._client_point(hwnd, x, y)
+                s0 = self._screen_point(hwnd, start_x, start_y)
+                cl, ct, _cw, _ch = w.client_rect(hwnd)
+                f = w.window_dpi_factor(hwnd)
+                target, tx, ty = self._child_at(hwnd, *p0)
+                dx, dy = tx - p0[0], ty - p0[1]
+                mk = flag | (0x4 if 0x10 in mods else 0) | (0x8 if 0x11 in mods else 0)
+
+                def at(px, py):
+                    return w.make_lparam(round(px) + dx, round(py) + dy)
+
+                with self._bg_activate(hwnd, target, cursor_point=s0) as move_cursor:
+                    _post(target, w.WM_MOUSEMOVE, mk & ~flag, at(*p0))
+                    _post(target, down_msg, mk, at(*p0))
+                    time.sleep(max(hold, w.KEY_HOLD))
+                    for px, py in _path(p0, p1, duration):
+                        move_cursor(cl + round(px / f), ct + round(py / f))
+                        _post(target, w.WM_MOUSEMOVE, mk, at(px, py))
+                        time.sleep(_STEP)
+                    for px, py in _jitter(p1):
+                        move_cursor(cl + round(px / f), ct + round(py / f))
+                        _post(target, w.WM_MOUSEMOVE, mk, at(px, py))
+                        time.sleep(0.03)
+                    _post(target, up_msg, mk & ~flag, at(*p1))
+                return {'mode': mode, 'control': target, 'control_class': w.class_name(target),
+                        'from': list(p0), 'to': list(p1)}
             self._prepare_foreground(hwnd)
             s0 = self._screen_point(hwnd, start_x, start_y)
             s1 = self._screen_point(hwnd, x, y)
@@ -445,6 +592,18 @@ class Desktop:
                 for _ in range(int(amount)):
                     step = 120 if delta > 0 else -120
                     _post(target, w.WM_MOUSEWHEEL if vertical else w.WM_MOUSEHWHEEL, (step & 0xFFFF) << 16, lp)
+                return {'mode': mode, 'control': target}
+            if mode == 'background_activate':
+                if x is None or y is None:
+                    raise ValueError('background_activate scroll needs x and y')
+                cx, cy = self._client_point(hwnd, x, y)
+                target, _tx, _ty = self._child_at(hwnd, cx, cy)
+                sx, sy = self._screen_point(hwnd, x, y)
+                lp = w.make_lparam(sx, sy)
+                with self._bg_activate(hwnd, target, cursor_point=(sx, sy)):
+                    for _ in range(int(amount)):
+                        step = 120 if delta > 0 else -120
+                        _post(target, w.WM_MOUSEWHEEL if vertical else w.WM_MOUSEHWHEEL, (step & 0xFFFF) << 16, lp)
                 return {'mode': mode, 'control': target}
             self._prepare_foreground(hwnd)
             if x is not None and y is not None:
@@ -492,20 +651,28 @@ class Desktop:
         hwnd = self.resolve(window)
         mode = self._mode(hwnd, mode)
         with self.lock:
-            if mode == 'background':
+            if mode in ('background', 'background_activate'):
                 target = control or w.focused_control(hwnd)
                 # RichEdit-based editors (Windows 11 Notepad) ignore a posted '\r' character: the lines ran
                 # together. They get Enter as the key itself (TranslateMessage makes the '\r' from it). Others
                 # keep the '\r' character: a posted Enter key goes through the app's IsDialogMessage, which
                 # presses a dialog's default button instead of breaking the line.
                 rich = 'richedit' in w.class_name(target).lower()
-                for ch in text.replace('\r\n', '\n'):
-                    if ch == '\n' and rich:
-                        _post(target, w.WM_KEYDOWN, 0x0D, w.key_lparam(0x0D, False))
-                        _post(target, w.WM_KEYUP, 0x0D, w.key_lparam(0x0D, True))
-                        continue
-                    for unit in w._utf16('\r' if ch == '\n' else ch):
-                        _post(target, w.WM_CHAR, unit, 1)
+
+                def _post_chars():
+                    for ch in text.replace('\r\n', '\n'):
+                        if ch == '\n' and rich:
+                            _post(target, w.WM_KEYDOWN, 0x0D, w.key_lparam(0x0D, False))
+                            _post(target, w.WM_KEYUP, 0x0D, w.key_lparam(0x0D, True))
+                            continue
+                        for unit in w._utf16('\r' if ch == '\n' else ch):
+                            _post(target, w.WM_CHAR, unit, 1)
+
+                if mode == 'background_activate':
+                    with self._bg_activate(hwnd, target, cursor_point=None):
+                        _post_chars()
+                else:
+                    _post_chars()
                 return {'mode': mode, 'control': target, 'control_class': w.class_name(target), 'chars': len(text)}
             self._prepare_foreground(hwnd)
             fg = w.foreground_window()
@@ -521,18 +688,26 @@ class Desktop:
         mode = self._mode(hwnd, mode)
         repeat = max(1, min(100, int(repeat)))
         with self.lock:
-            if mode == 'background':
+            if mode in ('background', 'background_activate'):
                 vks = w.parse_keys(keys)
                 target = control or w.focused_control(hwnd)
                 alt = 0x12 in vks or 0xA4 in vks or 0xA5 in vks
                 down_msg, up_msg = (w.WM_SYSKEYDOWN, w.WM_SYSKEYUP) if alt else (w.WM_KEYDOWN, w.WM_KEYUP)
-                for _ in range(repeat):
-                    for vk in vks:
-                        _post(target, down_msg, vk, w.key_lparam(vk, False, alt))
-                    if hold:
-                        time.sleep(hold)
-                    for vk in reversed(vks):
-                        _post(target, up_msg, vk, w.key_lparam(vk, True, alt))
+
+                def _post_keys(hold_secs: float):
+                    for _ in range(repeat):
+                        for vk in vks:
+                            _post(target, down_msg, vk, w.key_lparam(vk, False, alt))
+                        if hold_secs:
+                            time.sleep(hold_secs)
+                        for vk in reversed(vks):
+                            _post(target, up_msg, vk, w.key_lparam(vk, True, alt))
+
+                if mode == 'background_activate':
+                    with self._bg_activate(hwnd, target, cursor_point=None):
+                        _post_keys(max(hold, w.KEY_HOLD))
+                else:
+                    _post_keys(hold)
                 note = ('modifier keys are only posted as messages; apps that read the live keyboard state '
                         'ignore them in background mode') if any(vk in w.MODIFIER_VKS for vk in vks) else None
                 out = {'mode': mode, 'control': target, 'control_class': w.class_name(target)}

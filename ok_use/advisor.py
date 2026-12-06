@@ -44,11 +44,12 @@ PLAN = {
     ],
     'game': [
         'No accessibility tree: use screenshot (window=..., small max_size to save tokens) and zoom for detail.',
-        'Act with click/key/type_text/drag/scroll. Many games read the live mouse/keyboard state and ignore '
-        'posted (background) input: use mode="foreground" when background input has no effect. drag already '
-        'uses real input.',
-        'Keys and clicks with real input stay down 0.05 s so games polling each frame see them; use key(hold=...) '
-        'for longer presses (movement).',
+        'Act with click/key/type_text/drag/scroll. Many games and Unity windows (UnityWndClass, etc.) ignore '
+        'plain posted (background) input while inactive: try mode="background_activate" first (activates via '
+        'WM_ACTIVATE without stealing foreground focus), then fall back to mode="foreground" if still ignored. '
+        'drag already uses real input in auto mode.',
+        'Keys and clicks with real input or mode="background_activate" stay down at least 0.05 s so games '
+        'polling each frame see them; use key(hold=...) for longer presses (movement).',
     ],
     'user_browser': [
         "This is the user's own browser (their tabs and logins). Do not restart it or ask for a remote-debugging "

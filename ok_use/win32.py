@@ -254,6 +254,11 @@ def cursor_pos() -> tuple[int, int]:
     return p.x, p.y
 
 
+def set_cursor_pos(x: int, y: int) -> bool:
+    """Move the OS cursor directly without synthesizing SendInput events."""
+    return bool(user32.SetCursorPos(int(x), int(y)))
+
+
 # -- windows ----------------------------------------------------------------------
 GA_ROOT = 2
 GWL_STYLE, GWL_EXSTYLE = -16, -20
@@ -745,6 +750,8 @@ def _utf16(ch: str) -> list[int]:
 # Posted (background) messages
 WM_MOUSEMOVE, WM_KEYDOWN, WM_KEYUP, WM_CHAR, WM_SYSKEYDOWN, WM_SYSKEYUP = 0x200, 0x100, 0x101, 0x102, 0x104, 0x105
 WM_MOUSEWHEEL, WM_MOUSEHWHEEL, WM_SETTEXT = 0x20A, 0x20E, 0x000C
+WM_ACTIVATE = 0x0006
+WA_INACTIVE, WA_ACTIVE = 0, 1
 BUTTON_MSGS = {'left': (0x201, 0x202, 0x203, 0x1), 'right': (0x204, 0x205, 0x206, 0x2),
                'middle': (0x207, 0x208, 0x209, 0x10)}
 

@@ -43,7 +43,8 @@ Electron): read with find_elements (filter by name and/or role) and element_text
 it works on covered windows, and actions need no coordinates. Take a screenshot only to check visuals or when \
 an element is missing or an action fails.
 2. Games and custom-drawn apps (no tree): screenshot -> click/key/type_text/drag/scroll -> screenshot. Use a \
-small max_size and zoom for detail to save tokens. Games often need mode="foreground".
+small max_size and zoom for detail to save tokens. Games and Unity windows (UnityWndClass, etc.) often ignore \
+plain background input: try mode="background_activate" before falling back to mode="foreground".
 3. Web pages:
  - In the user's own browser (their open tabs, logins): use that window with element_text (page text), \
 find_elements and element_action, or screenshot + click/type_text with mode="foreground". Do not attach \
@@ -66,9 +67,12 @@ TARGETS. Omit `window` to act on the screen with real input (moves the user's cu
 list_windows, a title substring, "pid:1234" or "process:notepad.exe") to work inside that window; screenshots \
 then show only its client area, even when it is covered.
 MODE for click/key/type_text/scroll with a window: "background" (default) posts messages without focusing the \
-window or moving the cursor; "foreground" focuses it and sends real input. Background input works for most \
-classic Win32/WinForms/WPF apps but games and Chromium content often ignore it: if an action has no visible \
-effect, retry with mode="foreground". drag uses real input by default.
+window or moving the cursor; "background_activate" wraps the call in WM_ACTIVATE(WA_ACTIVE/WA_INACTIVE) and \
+temporarily places the cursor for pointer actions without stealing foreground focus—try it for Unity/game \
+windows (UnityWndClass, etc.) before falling back to "foreground"; "foreground" focuses it and sends real \
+input. Background input works for most classic Win32/WinForms/WPF apps, while games and Chromium content \
+often ignore plain background input: try mode="background_activate" for games/Unity or retry with \
+mode="foreground". drag uses real input by default.
 TEXT ENTRY. To put more than a few words into a field or editor (several lines, a path, a form value), set it in \
 one step: element_action(action="set_value", value=...) on the field from find_elements, or set_text(window=...) \
 on the focused edit control. Both are instant, work in the background and cannot garble, also when the task says \

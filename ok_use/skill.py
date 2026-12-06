@@ -52,7 +52,7 @@ as a dict (a tool error raises `ToolError`). The ones you need most:
 | `ok.element_action(element="e12", action="invoke\|toggle\|select\|expand\|collapse\|set_value", value=...)` | the element's new state; runs in the background, never takes the user's foreground |
 | `ok.element_text(window=...)` or `(element="e12")` | `{{"text": ...}}`: page text, a field's value, a dialog's labels |
 | `ok.screenshot(window=..., max_size=800, path="shot.png")` | info dict; the image is written to `path`: open it with your file-reading tool to look |
-| `ok.click(x=, y=, window=, mode="background"\|"foreground")`, `ok.type_text(text=, window=, mode=)`, `ok.key(keys="ctrl+s", window=)`, `ok.scroll(...)`, `ok.drag(...)` | coordinate input, in the frame of the latest screenshot of that window |
+| `ok.click(x=, y=, window=, mode="background"\|"background_activate"\|"foreground")`, `ok.type_text(text=, window=, mode=)`, `ok.key(keys="ctrl+s", window=)`, `ok.scroll(...)`, `ok.drag(...)` | coordinate input, in the frame of the latest screenshot of that window |
 | `ok.wait(seconds=1)`, `ok.launch(target=...)`, `ok.window_action(window=, action="close")` | |
 
 `window` is an hwnd, a title substring, `"pid:1234"` or `"process:notepad.exe"`.
@@ -86,7 +86,8 @@ Call `inspect_window` once per new app and follow its `plan`:
 - **Accessible apps** (Win32, WinForms, WPF, WinUI, Explorer, Office, Qt 6, Electron): `find_elements` +
   `element_action` + `element_text`. No coordinates, works on covered windows, costs far less than images.
 - **Games and custom-drawn apps** (no accessibility tree): `screenshot` (small `max_size`), then
-  `click`/`key`/`type_text`/`drag`; `mode="foreground"` when background input has no effect.
+  `click`/`key`/`type_text`/`drag`; try `mode="background_activate"` for Unity/game windows (`UnityWndClass`,
+  etc.) before falling back to `mode="foreground"`.
 - **The user's own browser**: `element_text` / `find_elements` / `element_action` on its window. Never
   restart it or attach a debugger to it. For other web work use ok-use's own Playwright browser
   (`ok.playwright_env()` explains it).
